@@ -1,4 +1,0 @@
-LIBRARY molino-shell
-EXPORTS
-    DllGetClassObject PRIVATE
-    DllCanUnloadNow PRIVATE

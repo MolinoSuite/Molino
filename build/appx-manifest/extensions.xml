@@ -11,22 +11,19 @@
             </uap3:AppExecutionAlias>
           </uap3:Extension>
           <!-- El menu del boton derecho del Explorador: «Molino PDF > Convertir a PDF, Combinar en un PDF...»
-               (shell/molino-shell.cpp, IExplorerCommand). Windows la abre en su propio proceso, no en el Explorador;
+               (shell/molino-shell.cpp, IExplorerCommand). Es un programa x64 que Windows abre cuando hace falta, no una DLL en el Explorador;
                solo mira las extensiones de los archivos elegidos y abre Molino PDF con la accion (src/main/explorer.ts). -->
           <com:Extension Category="windows.comServer">
             <com:ComServer>
-              <com:SurrogateServer DisplayName="Molino PDF">
-                <com:Class Id="AE2BC17D-18BC-4CA3-B994-9575116881B2" Path="app\molino-shell.dll" ThreadingModel="STA" />
-                <!-- La misma, ARM64: la que carga el Explorador de Windows ARM (el paquete es x64 y lleva las dos). -->
-                <com:Class Id="B598FC56-5341-4605-B67C-BBAB60A37EBE" Path="app\molino-shell-arm64.dll" ThreadingModel="STA" />
-              </com:SurrogateServer>
+              <com:ExeServer Executable="app\molino-shell.exe" DisplayName="Molino PDF">
+                <com:Class Id="AE2BC17D-18BC-4CA3-B994-9575116881B2" />
+              </com:ExeServer>
             </com:ComServer>
           </com:Extension>
           <desktop4:Extension Category="windows.fileExplorerContextMenus">
             <desktop4:FileExplorerContextMenus>
               <desktop5:ItemType Type="*">
                 <desktop5:Verb Id="MolinoPDF" Clsid="AE2BC17D-18BC-4CA3-B994-9575116881B2" />
-                <desktop5:Verb Id="MolinoPDFArm64" Clsid="B598FC56-5341-4605-B67C-BBAB60A37EBE" />
               </desktop5:ItemType>
             </desktop4:FileExplorerContextMenus>
           </desktop4:Extension>

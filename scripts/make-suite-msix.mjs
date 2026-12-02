@@ -81,9 +81,7 @@ if (!args.has('--prepackaged')) {
 }
 if (!existsSync(join(unpacked, 'Molino.exe'))) fail(`no está ${join(unpacked, 'Molino.exe')}`)
 // El menú del botón derecho del Explorador (scripts/build-shell.mjs; lo pone electron-builder.yml).
-for (const dll of ['molino-shell.dll', 'molino-shell-arm64.dll']) {
-  if (!existsSync(join(unpacked, dll))) fail(`falta ${dll} (node scripts/build-shell.mjs x64 arm64)`)
-}
+if (!existsSync(join(unpacked, 'molino-shell.exe'))) fail('falta molino-shell.exe (node scripts/build-shell.mjs x64)')
 
 /**
  * Copia una carpeta. Copias de verdad, no enlaces duros: al registrar el paquete

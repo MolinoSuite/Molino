@@ -1,15 +1,20 @@
 // El menú del botón derecho del Explorador de Windows: «Molino PDF ▸ Convertir a
 // PDF, Combinar en un PDF, Comprimir, Proteger con contraseña, Convertir a Word,
 // Firmar». Es una extensión IExplorerCommand (la única que admite el menú de
-// Windows 11) que registra el manifiesto del paquete (com:SurrogateServer y
-// desktop4:FileExplorerContextMenus): Windows la carga en su propio proceso, no
-// en el Explorador.
+// Windows 11) que registra el manifiesto del paquete (com:ExeServer y
+// desktop4:FileExplorerContextMenus): Windows abre este programa cuando el
+// Explorador pide el menú, y se cierra solo cuando ya no lo usa.
+//
+// Es un programa y no una DLL en el proceso de Windows para estos casos
+// (dllhost): en Windows ARM, el Explorador es ARM64 y ese proceso no arranca
+// dentro de un paquete x64, ni con una DLL x64 ni con una ARM64 (comprobado
+// con scripts/app-check.ps1 en GitHub). Este programa x64 sí, como Molino.exe.
 //
 // Solo decide qué órdenes enseñar según los archivos elegidos y abre Molino con
 // «--molino-accion=<acción>» y sus rutas; todo lo demás lo hace Molino
 // (src/main/explorer.ts). No lee los archivos: solo mira sus extensiones.
 //
-// Se compila con scripts/build-shell.mjs (MSVC, x64 y ARM64).
+// Se compila con scripts/build-shell.mjs (MSVC, x64).
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -32,12 +37,16 @@
 using Microsoft::WRL::ClassicCom;
 using Microsoft::WRL::ComPtr;
 using Microsoft::WRL::Make;
+using Microsoft::WRL::Module;
+using Microsoft::WRL::OutOfProc;
 using Microsoft::WRL::RuntimeClass;
 using Microsoft::WRL::RuntimeClassFlags;
 
 namespace {
 
 HMODULE g_module = nullptr;
+// Se avisa cuando ya no queda nada en uso (ni menús ni Molino por abrir): el programa termina.
+HANDLE g_done = nullptr;
 
 // Como mucho, cuántos archivos mira el menú: con más, no sale (es una orden para unos pocos).
 constexpr DWORD kMaxItems = 100;
@@ -150,7 +159,7 @@ bool Visible(Action action, const Selection& s) {
 }
 
 void LaunchNow(const std::wstring& args) {
-  // Con la identidad del paquete (Windows abre esta DLL dentro de él): como si se abriera Molino PDF
+  // Con la identidad del paquete (Windows abre este programa dentro de él): como si se abriera Molino PDF
   // desde el menú Inicio, con su carpeta de datos. Si ya está abierto, le llega a esa ventana.
   wchar_t family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1] = {};
   UINT32 length = ARRAYSIZE(family);
@@ -162,7 +171,7 @@ void LaunchNow(const std::wstring& args) {
       if (SUCCEEDED(manager->ActivateApplication(app.c_str(), args.c_str(), AO_NONE, &pid))) return;
     }
   }
-  // Sin paquete (pruebas): Molino.exe, junto a esta DLL.
+  // Sin paquete (pruebas): Molino.exe, junto a este programa.
   const std::wstring exe = ModuleDir() + L"\\Molino.exe";
   std::wstring command = L"\"" + exe + L"\" " + args;
   STARTUPINFOW startup = {sizeof(startup)};
@@ -175,8 +184,6 @@ void LaunchNow(const std::wstring& args) {
 
 struct LaunchJob {
   std::wstring args;
-  // La DLL, retenida mientras dura el hilo: si no, Windows podría descargarla con el hilo aún dentro.
-  HMODULE self = nullptr;
 };
 
 DWORD WINAPI LaunchThread(LPVOID parameter) {
@@ -184,9 +191,10 @@ DWORD WINAPI LaunchThread(LPVOID parameter) {
   const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   LaunchNow(job->args);
   if (SUCCEEDED(init)) CoUninitialize();
-  const HMODULE self = job->self;
   delete job;
-  FreeLibraryAndExitThread(self, 0);
+  // Ya se ha abierto Molino: el programa puede terminar si el Explorador ya soltó el menú.
+  Module<OutOfProc>::GetModule().DecrementObjectCount();
+  return 0;
 }
 
 // Sin hacer esperar al Explorador: Molino se abre en otro hilo.
@@ -200,16 +208,15 @@ void Launch(const Spec& spec, const Selection& s) {
     job->args += path;
     job->args += L"\"";
   }
-  HANDLE thread = nullptr;
-  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&LaunchThread), &job->self)) {
-    thread = CreateThread(nullptr, 0, LaunchThread, job, 0, nullptr);
-    if (thread == nullptr) FreeLibrary(job->self);
-  }
+  // Mientras dura el hilo, el programa no termina aunque el Explorador suelte el menú.
+  Module<OutOfProc>::GetModule().IncrementObjectCount();
+  HANDLE thread = CreateThread(nullptr, 0, LaunchThread, job, 0, nullptr);
   if (thread != nullptr) {
     CloseHandle(thread);
   } else {
     LaunchNow(job->args);
     delete job;
+    Module<OutOfProc>::GetModule().DecrementObjectCount();
   }
 }
 
@@ -287,14 +294,7 @@ class CommandList : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IEnumExpl
 }  // namespace
 
 // El mismo identificador que el manifiesto del paquete (build/appx-manifest y build/suite).
-// Uno por arquitectura: el paquete (x64) lleva las dos DLL, y el Explorador solo puede
-// cargar la suya (en un Windows ARM, la ARM64), así que el menú sale una sola vez.
-#if defined(_M_ARM64)
-#define MOLINO_SHELL_CLSID "B598FC56-5341-4605-B67C-BBAB60A37EBE"
-#else
-#define MOLINO_SHELL_CLSID "AE2BC17D-18BC-4CA3-B994-9575116881B2"
-#endif
-class __declspec(uuid(MOLINO_SHELL_CLSID)) MolinoCommand
+class __declspec(uuid("AE2BC17D-18BC-4CA3-B994-9575116881B2")) MolinoCommand
     : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IExplorerCommand> {
  public:
   IFACEMETHODIMP GetTitle(IShellItemArray*, PWSTR* name) override { return SHStrDupW(L"Molino PDF", name); }
@@ -335,18 +335,28 @@ class __declspec(uuid(MOLINO_SHELL_CLSID)) MolinoCommand
 
 CoCreatableClass(MolinoCommand)
 
-STDAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void** object) {
-  return Microsoft::WRL::Module<Microsoft::WRL::InProc>::GetModule().GetClassObject(clsid, iid, object);
-}
-
-STDAPI DllCanUnloadNow() {
-  return Microsoft::WRL::Module<Microsoft::WRL::InProc>::GetModule().GetObjectCount() == 0 ? S_OK : S_FALSE;
-}
-
-BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
-  if (reason == DLL_PROCESS_ATTACH) {
-    g_module = module;
-    DisableThreadLibraryCalls(module);
+// Windows abre el programa (con -Embedding) cuando el Explorador pide el menú.
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+  HeapSetInformation(nullptr, HeapEnableTerminationOnCorruption, nullptr, 0);
+  SetDllDirectoryW(L"");  // las DLL, solo del sistema
+  g_module = instance;
+  if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
+  int code = 1;
+  g_done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  if (g_done != nullptr) {
+    auto& module = Module<OutOfProc>::Create([] { SetEvent(g_done); });
+    if (SUCCEEDED(module.RegisterObjects())) {
+      // Termina cuando se suelta lo último; y si nadie llega a pedir nada, al minuto
+      // (subir y bajar la cuenta dice cuántos quedan; si es 0, también avisa).
+      while (WaitForSingleObject(g_done, 60 * 1000) == WAIT_TIMEOUT) {
+        module.IncrementObjectCount();
+        if (module.DecrementObjectCount() == 0) break;
+      }
+      module.UnregisterObjects();
+      code = 0;
+    }
+    CloseHandle(g_done);
   }
-  return TRUE;
+  CoUninitialize();
+  return code;
 }
