@@ -61,6 +61,7 @@ async function shareExtraFonts(): Promise<void> {
   if (shared) bridge?.sendFontsChanged()
 }
 import { createWindow } from './window'
+import { requestedAction } from './explorer'
 import { cliArguments, runCli } from './cli'
 import { engineLaunchFor } from './enginelaunch'
 
@@ -214,6 +215,13 @@ async function route(argv: string[], cwd: string): Promise<void> {
   }
   const wanted = requestedApp(argv)
   const files = [...filesFromArgs(argv, cwd), ...filesFromArgs(argv, cwd, true)]
+  // El menú del botón derecho del Explorador o del gestor de archivos (explorer.ts): en Molino PDF.
+  const action = requestedAction(argv)
+  if (action && files.length > 0) {
+    showPdfWindow()
+    await bridge?.explorerAction(action, files)
+    return
+  }
   if (wanted === 'home') homeWindow.show()
   else if (wanted === 'pdf') showPdfWindow()
   else if (wanted && files.length === 0) await showOfficeApp(wanted)

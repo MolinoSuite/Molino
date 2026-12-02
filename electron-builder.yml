@@ -46,6 +46,12 @@ win:
     - target: appx
       arch: [x64]
   icon: build/icon.ico
+  # El menú del botón derecho del Explorador (shell/molino-shell.cpp, scripts/build-shell.mjs),
+  # junto a Molino.exe; lo registra el manifiesto del paquete.
+  extraFiles:
+    - from: dist-shell/x64
+      to: .
+      filter: [molino-shell.dll, molino-pdf.ico]
   fileAssociations:
     # En el paquete de la Store, «Abrir con» y «Aplicaciones predeterminadas» de los PDF.
     - ext: pdf

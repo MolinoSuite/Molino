@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron'
@@ -14,7 +15,8 @@ import { EngineClient, EngineError } from './engine'
 import { fmt, L, lang, locale } from './i18n'
 import { log } from './log'
 import { openOfficeLegal, type OfficePiece } from './office'
-import { openDefaultApps } from './officeapps'
+import { officeKindOf, openDefaultApps } from './officeapps'
+import { byName, type ExplorerAction, stem } from './explorer'
 import type { PrintService } from './print'
 import { CallId, DocId, PageId, PrintStartSchema } from './printschema'
 import { isTrustedSender } from './security'
@@ -142,6 +144,16 @@ function toInfo(error: unknown): EngineErrorInfo {
   return { code: 'internal', message: L.main.errors.unexpected }
 }
 
+/** Dónde dejar el PDF de ``path``: a su lado, con su nombre, y «(2)», «(3)»… si ya hay uno: nunca se pisa nada. */
+function freeTarget(path: string): string {
+  const base = join(dirname(path), stem(basename(path)))
+  for (let n = 1; n < 1000; n++) {
+    const candidate = n === 1 ? `${base}.pdf` : `${base} (${n}).pdf`
+    if (!existsSync(candidate)) return candidate
+  }
+  throw new EngineError({ code: 'io_error', message: L.main.errors.unexpected })
+}
+
 export function isOpenable(path: string): boolean {
   return OPENABLE.has(extname(path).toLowerCase())
 }
@@ -208,6 +220,8 @@ export class Bridge {
   private waitingPrints: string[] = []
   /** Y los que esperan para firmarse. */
   private waitingSigns: string[] = []
+  /** Y lo pedido desde el menú del Explorador. */
+  private waitingActions: { action: ExplorerAction; paths: string[] }[] = []
   /** Si ya se ha dibujado alguna página (se anota una vez en el registro, para las comprobaciones). */
   private firstRender = false
 
@@ -491,6 +505,119 @@ export class Bridge {
       return
     }
     this.send('files:opened', await this.openPaths(valid))
+  }
+
+  /**
+   * Lo pedido desde el menú del botón derecho del Explorador o del gestor de
+   * archivos (explorer.ts). «Convertir a PDF» deja cada PDF junto a su archivo,
+   * sin pisar ninguno, y lo abre; «Combinar» abre un PDF nuevo, sin guardar, con
+   * todos en orden de nombre; las demás abren el PDF con su herramienta.
+   */
+  async explorerAction(action: ExplorerAction, paths: string[]): Promise<void> {
+    if (!this.rendererReady) {
+      this.waitingActions.push({ action, paths })
+      return
+    }
+    const outcomes: OpenOutcome[] = []
+    const fail = (path: string, error: unknown): void => {
+      outcomes.push({ ok: false, name: basename(path), error: toInfo(error) })
+    }
+    // Molino PDF suelto no trae Documentos, Hojas y Presentaciones: lo dice por cada uno.
+    const needsSuite = (path: string): boolean => {
+      if (officeKindOf(path) === null || this.office.available) return false
+      fail(path, new EngineError({ code: 'unsupported', message: fmt(L.main.explorer.officeNeeded, { name: basename(path) }) }))
+      return true
+    }
+    try {
+      if (action === 'pdf') {
+        const list = paths.filter((path) => officeKindOf(path) !== null || (isOpenable(path) && extname(path).toLowerCase() !== '.pdf')).slice(0, 50)
+        if (list.length === 0) throw new EngineError({ code: 'invalid_params', message: L.main.explorer.nothing })
+        for (const [n, path] of list.entries()) {
+          if (needsSuite(path)) continue
+          this.send('files:busy', { title: L.main.explorer.converting, message: fmt(L.main.explorer.file, { name: basename(path), done: n + 1, total: list.length }) })
+          try {
+            const target = freeTarget(path)
+            if (officeKindOf(path) !== null) {
+              await this.officeToPdf(path, target)
+              outcomes.push(...(await this.openPaths([target], undefined, true)))
+            } else {
+              const { result } = await this.engine.request<DocDescriptor>('doc.fromImages', { paths: [path] }, { priority: 9 })
+              try {
+                const saved = await this.saveTo(result.doc, target, false)
+                outcomes.push({ ok: true, doc: { ...result, state: saved.state ?? result.state } })
+              } catch (error) {
+                await this.engine.request('doc.close', { doc: result.doc }, { priority: 9 }).catch(() => undefined)
+                this.docs.delete(result.doc)
+                throw error
+              }
+            }
+          } catch (error) {
+            fail(path, error)
+          }
+        }
+      } else if (action === 'combinar') {
+        const list = byName(paths.filter((path) => isOpenable(path) || officeKindOf(path) !== null)).slice(0, 100)
+        if (list.length < 2) throw new EngineError({ code: 'invalid_params', message: L.main.explorer.mergeTwo })
+        // Los de oficina se pasan antes a PDF, en una carpeta temporal que se borra al acabar.
+        const temp = list.some((path) => officeKindOf(path) !== null) ? mkdtempSync(join(tmpdir(), 'molino-combinar-')) : null
+        try {
+          const inputs: string[] = []
+          for (const [n, path] of list.entries()) {
+            if (officeKindOf(path) === null) {
+              inputs.push(path)
+              continue
+            }
+            if (needsSuite(path) || !temp) continue
+            this.send('files:busy', { title: L.main.explorer.merging, message: fmt(L.main.explorer.file, { name: basename(path), done: n + 1, total: list.length }) })
+            const pdf = join(temp, `${n + 1}.pdf`)
+            try {
+              await this.officeToPdf(path, pdf)
+              inputs.push(pdf)
+            } catch (error) {
+              fail(path, error)
+            }
+          }
+          if (inputs.length >= 2) {
+            this.send('files:busy', { title: L.main.explorer.merging, message: '' })
+            const { result } = await this.engine.request<DocDescriptor>('doc.merge', { paths: inputs }, { priority: 9 })
+            this.docs.set(result.doc, { path: null })
+            outcomes.push({ ok: true, doc: result })
+          }
+        } finally {
+          if (temp) rmSync(temp, { recursive: true, force: true })
+        }
+      } else {
+        // Una herramienta sobre un PDF: el primero (el menú solo la ofrece con uno).
+        const path = paths.find((p) => extname(p).toLowerCase() === '.pdf')
+        if (!path) throw new EngineError({ code: 'invalid_params', message: L.main.explorer.nothing })
+        const opened = await this.openPaths([path])
+        outcomes.push(...opened.map((outcome): OpenOutcome => (outcome.ok ? (action === 'firmar' ? { ...outcome, sign: true } : { ...outcome, tool: action }) : outcome)))
+      }
+    } catch (error) {
+      outcomes.push({ ok: false, name: '', error: toInfo(error) })
+    } finally {
+      this.send('files:busy', null)
+    }
+    if (outcomes.length > 0) this.send('files:opened', outcomes)
+  }
+
+  /** Un documento de oficina a PDF, con el motor de Documentos, Hojas y Presentaciones (como «molino convertir»). */
+  private async officeToPdf(path: string, target: string): Promise<void> {
+    const open = async (): Promise<string> => (await this.engine.request<{ doc: string }>('office.open', { path }, { priority: 9 })).result.doc
+    let doc: string
+    try {
+      doc = await open()
+    } catch (error) {
+      // Recién abierto Molino, las fuentes del equipo aún se están preparando: se espera un poco y se reintenta.
+      if (!(error instanceof EngineError) || error.toInfo().code !== 'office_fonts') throw error
+      await new Promise((resolve) => setTimeout(resolve, 5000))
+      doc = await open()
+    }
+    try {
+      await this.engine.request('office.exportPdf', { doc, path: target }, { priority: 9 })
+    } finally {
+      await this.engine.request('office.close', { doc }, { priority: 9 }).catch(() => undefined)
+    }
   }
 
   private requireWindow(): BrowserWindow {
@@ -1218,6 +1345,7 @@ export class Bridge {
       if (files.length > 0) void this.openFromSystem(files)
       for (const path of this.waitingPrints.splice(0)) void this.printFile(path)
       for (const path of this.waitingSigns.splice(0)) void this.signFile(path)
+      for (const { action, paths } of this.waitingActions.splice(0)) void this.explorerAction(action, paths)
     })
 
     ipcMain.on('window:closeNow', (event) => {

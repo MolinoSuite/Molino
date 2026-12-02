@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { app, type BrowserWindow, dialog } from 'electron'
 import { edition, productName } from './edition'
 import { fmt, L } from './i18n'
 import { desktopFile, MIME_TYPES } from './linuxDesktop'
+import { execQuote, fileManagerMenus } from './linuxMenus'
 import { log } from './log'
 
 /**
@@ -16,7 +17,8 @@ import { log } from './log'
  * (~/.local/share) los accesos de sus apps (en Molino Suite, cinco) con sus
  * iconos y sus tipos de archivo, apuntando a ese archivo. Son los mismos que
  * pone el .deb o el .rpm (linuxDesktop.ts), así que «programa predeterminado»
- * funciona igual. Si la AppImage se mueve o se actualiza, se rehacen al abrirla.
+ * funciona igual. También el menú del botón derecho de los gestores de archivos
+ * (linuxMenus.ts). Si la AppImage se mueve o se actualiza, se rehacen al abrirla.
  */
 
 const APPIMAGE = process.platform === 'linux' && app.isPackaged ? process.env.APPIMAGE : undefined
@@ -47,16 +49,6 @@ function entries(): Entry[] {
     { file: desktopFile('cell'), name: 'Molino Hojas', nameEn: 'Molino Sheets', generic: 'Hoja de cálculo', genericEn: 'Spreadsheet', icon: ['molino-hojas', 'molino-hojas'], arg: 'sheets', mime: MIME_TYPES.cell, categories: 'Office;Spreadsheet;' },
     { file: desktopFile('slide'), name: 'Molino Presentaciones', nameEn: 'Molino Slides', generic: 'Presentaciones', genericEn: 'Presentations', icon: ['molino-presentaciones', 'molino-presentaciones'], arg: 'slides', mime: MIME_TYPES.slide, categories: 'Office;Presentation;' }
   ]
-}
-
-/**
- * La ruta, como argumento de Exec de un .desktop (especificación de freedesktop):
- * entre comillas con «"», «`», «$» y la barra invertida escapados; después, como
- * todo valor de texto del archivo, cada barra invertida doblada; y «%» como «%%».
- */
-function execQuote(path: string): string {
-  const quoted = `"${path.replace(/[\\"`$]/g, (c) => `\\${c}`)}"`
-  return quoted.replace(/\\/g, '\\\\').replace(/%/g, '%%')
 }
 
 function desktopText(entry: Entry, appImage: string): string {
@@ -130,6 +122,21 @@ function integrate(appImage: string): boolean {
         cpSync(from, join(target, `${entry.icon[1]}.png`))
       }
       writeFileSync(join(applications, entry.file), desktopText(entry, appImage), { mode: 0o644 })
+    }
+    // El menú del botón derecho de Archivos, Dolphin, Nemo y Caja: «Molino PDF ▸ Convertir a PDF…».
+    const pdfOnly = edition === 'pdf'
+    const menus = fileManagerMenus({
+      id: pdfOnly ? 'molino-pdf' : 'molino-suite',
+      icon: pdfOnly ? 'molino-pdf' : 'molino-suite-pdf',
+      command: appImage,
+      office: !pdfOnly,
+      nautilusSkipIf: pdfOnly ? join(share, 'nautilus-python', 'extensions', 'molino-suite.py') : null
+    })
+    for (const menu of menus) {
+      const target = join(share, ...menu.path.split('/'))
+      mkdirSync(dirname(target), { recursive: true })
+      writeFileSync(target, menu.text, { mode: menu.mode })
+      chmodSync(target, menu.mode)
     }
     // Que el menú y «Abrir con» lo vean ya (si están las herramientas; si no, al reiniciar la sesión).
     execFile('/usr/bin/update-desktop-database', [applications], () => undefined)

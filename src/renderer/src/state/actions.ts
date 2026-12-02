@@ -3,7 +3,7 @@ import { printDoc } from './print'
 import type { DocDescriptor, FontFamily, MutationResult } from '@shared/types'
 import { L, fmt } from '@/i18n'
 import { loadExtraFontFaces } from '@/lib/fonts'
-import { call, type CallExtras, errorMessage, MolinoError, isCancelled, query, unwrap } from '@/lib/api'
+import { call, type CallExtras, errorMessage, MolinoError, isCancelled, query, trackProgress, unwrap } from '@/lib/api'
 import { dropDocCaches } from '@/lib/pageData'
 import { getDoc, type Mode, useApp } from './app'
 import { refreshSearch } from './search'
@@ -32,6 +32,8 @@ export async function initApp(): Promise<void> {
   // Las escuchas se registran antes de cualquier espera, para no perder los
   // archivos con los que se haya abierto la aplicación.
   window.molino.files.onOpened(handleOutcomes)
+  // Lo que convierte el proceso principal por el menú del Explorador: el mismo aviso de «trabajando».
+  window.molino.files.onBusy((busy) => app().setBusy(busy ? { ...busy, progress: null } : null))
   window.molino.window.onCloseRequest(() => void requestQuit())
   window.molino.onEngineDown(() => {
     for (const id of app().order) dropDocCaches(id)
@@ -102,6 +104,9 @@ export function handleOutcomes(outcomes: OpenOutcome[]): void {
         setMode(outcome.doc.doc, 'sign')
         setTool(outcome.doc.doc, 'cert-rect')
       }
+      // O una herramienta pedida desde el menú del Explorador: su cuadro, sobre el PDF ya abierto.
+      if (outcome.tool === 'word') void exportDocAs(outcome.doc.doc, 'word', L.tools.word.busy)
+      else if (outcome.tool) app().openDialog({ type: 'custom', id: outcome.tool, doc: outcome.doc.doc })
     } else if (outcome.token) {
       locked ??= outcome
     } else {
@@ -117,6 +122,21 @@ export function handleOutcomes(outcomes: OpenOutcome[]): void {
     })
   }
   void refreshRecent()
+}
+
+/** Guarda el documento como Word o texto (eligiendo dónde), con el aviso de «trabajando» y su avance. */
+export async function exportDocAs(doc: string, kind: 'text' | 'word', title: string): Promise<void> {
+  const tracker = trackProgress((info) => app().setBusy({ title, message: info.message, progress: info.total ? info.done / info.total : null }))
+  try {
+    app().setBusy({ title, message: '', progress: null })
+    const outcome = unwrap(await window.molino.files.exportAs(doc, kind, {}, tracker.callId))
+    if (outcome.done) app().toast('success', L.tools.exported)
+  } catch (error) {
+    toastError(error)
+  } finally {
+    tracker.done()
+    app().setBusy(null)
+  }
 }
 
 export async function openWithDialog(): Promise<void> {

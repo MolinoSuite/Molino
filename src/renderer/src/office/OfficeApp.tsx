@@ -21,6 +21,7 @@ import { type ContextInfo, type EditorNotice, EditorSession, type EditorState } 
 import { env, fmt, L } from './i18n'
 import { ICONS } from './icons'
 import { FontsDialog, FontsNotice } from './MissingFonts'
+import { ProtectedNotice } from './ProtectedView'
 import { CommandPalette, CommandSearchButton } from '@/components/CommandPalette'
 import { TabStrip } from '@/components/TabStrip'
 import { AboutDialog } from '@/components/About'
@@ -44,6 +45,15 @@ const HOST_COMMANDS: Record<string, (doc: string, session: EditorSession | null,
   exportAs: (doc, session, value) => void session?.flush().then(() => window.molinoOffice.exportDoc(doc, value ?? '')),
   saveAs: (doc) => void window.molinoOffice.saveAs(doc)
 }
+
+/**
+ * Vista protegida (un documento de internet): lo único que se puede pedir, lo que
+ * no cambia el documento, como en Office (buscar, imprimir, guardar una copia, ver).
+ */
+const READ_ONLY_COMMANDS = new Set([
+  'find', 'print', 'savePdf', 'savePdfA', 'exportAs', 'saveAs', 'signAsk', 'wordCount', 'togglePanel',
+  'zoomIn', 'zoomOut', 'zoomTo', 'fitWidth', 'fitPage', 'fit', 'present', 'presentHere', 'presentRehearse'
+])
 
 /** Los cuadros de Molino que se abren sobre el documento. */
 type OfficeDialog =
@@ -185,6 +195,11 @@ export function OfficeApp() {
     return found
   }
   const active = tabs?.active ? session(tabs.active) : null
+  // Vista protegida (descargado de internet): cada editor, de solo lectura hasta «Habilitar edición».
+  useEffect(() => {
+    for (const tab of tabs?.tabs ?? []) session(tab.doc).setProtected(tab.protectedView)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabs])
   // El panel lateral: en Hojas, cerrado al empezar (como en Excel: las cifras van en la
   // barra de estado); en Presentaciones, abierto (temas y diseños). Se recuerda.
   const [sidePanel, setSidePanel] = useState(() => {
@@ -225,6 +240,7 @@ export function OfficeApp() {
     }
   }, [counting, active, edits])
   const activeHasFile = tabs?.tabs.find((t) => t.doc === tabs.active)?.hasFile ?? true
+  const activeProtected = Boolean(tabs?.tabs.find((t) => t.doc === tabs.active)?.protectedView)
   const run = useCallback(
     (command: string, value?: string) => {
       // «Comentario»: se escribe en el panel de comentarios, que está en el modo Revisar.
@@ -246,6 +262,7 @@ export function OfficeApp() {
       }
       if (Object.hasOwn(windowCommands, command)) return (windowCommands[command](), true)
       if (!active?.ready) return false
+      if (activeProtected && !READ_ONLY_COMMANDS.has(command)) return false
       // Los colores desde «¿Qué quieres hacer?»: su desplegable («Color del texto…») o un color con nombre («Color del texto: Rojo»).
       if (command === 'colorAsk' || command === 'colorSet') {
         const at = (value ?? '').indexOf(':')
@@ -367,7 +384,7 @@ export function OfficeApp() {
       if (host) return tabs?.active ? (host(tabs.active, active, value), true) : false
       return active.run(command, value)
     },
-    [active, tabs?.active, activeHasFile, kind, togglePanel, app]
+    [active, activeProtected, tabs?.active, activeHasFile, kind, togglePanel, app]
   )
   // Lo que piden los editores (EditorSession.onRequest): siempre con la orden de ahora.
   const runRef = useRef(run)
@@ -581,8 +598,12 @@ export function OfficeApp() {
             <Settings size={18} />
           </button>
         </nav>
-        <div className="office-main">
-          <ToolBar key={currentMode.id} mode={currentMode} state={state} run={run} docked={app.toolbar === 'docked'} />
+        <div className={cn('office-main', activeTab?.protectedView && 'protected')}>
+          {/* En vista protegida la barra no hace nada: se ve apagada y no se puede usar. */}
+          <div className={cn('office-toolbar-guard', activeTab?.protectedView && 'off')} inert={activeTab?.protectedView === true}>
+            <ToolBar key={currentMode.id} mode={currentMode} state={state} run={run} docked={app.toolbar === 'docked'} />
+          </div>
+          {activeTab?.protectedView && <ProtectedNotice tab={activeTab} />}
           <main className="office-stage">
             {tabs?.tabs.map((tab) => (
               <iframe
@@ -593,7 +614,7 @@ export function OfficeApp() {
                 onLoad={(event) => session(tab.doc).attach(event.currentTarget)}
               />
             ))}
-            {activeTab && state?.ready && <FontsNotice tab={activeTab} onFind={() => setFontsFor(activeTab.doc)} />}
+            {activeTab && state?.ready && !activeTab.protectedView && <FontsNotice tab={activeTab} onFind={() => setFontsFor(activeTab.doc)} />}
             {find && state?.ready && active && (
               <FindBar
                 replace={find.replace}
@@ -661,7 +682,7 @@ export function OfficeApp() {
       {feedbackOpen && <FeedbackDialog onClose={() => setFeedbackOpen(false)} onSent={() => undefined} />}
       {shortcutsOpen && <ShortcutsOffice onClose={() => setShortcutsOpen(false)} />}
       {printing && <PrintDialogView doc={printing} selectedIds={null} onClose={closePrint} />}
-      {selBar && state?.ready && selBar.doc === tabs?.active && !palette && currentMode.id !== 'ai' && (
+      {selBar && state?.ready && selBar.doc === tabs?.active && !activeTab?.protectedView && !palette && currentMode.id !== 'ai' && (
         <SelectionBar
           at={selBar}
           kind={kind}
@@ -699,7 +720,11 @@ export function OfficeApp() {
         <Menu
           anchor={{ x: menu.info.x, y: menu.info.y }}
           minWidth={230}
-          entries={[...contextEntries(kind, state, active, run, menu.info), ...FEATURES[kind].flatMap((f) => { const more = f.context?.(state, active, run) ?? []; return more.length ? (['sep', ...more] as MenuEntry[]) : [] })]}
+          entries={
+            activeTab?.protectedView
+              ? readOnlyEntries(state, active, menu.doc)
+              : [...contextEntries(kind, state, active, run, menu.info, menu.doc), ...FEATURES[kind].flatMap((f) => { const more = f.context?.(state, active, run) ?? []; return more.length ? (['sep', ...more] as MenuEntry[]) : [] })]
+          }
           onClose={() => setMenu(null)}
         />
       )}
@@ -1417,7 +1442,18 @@ function normalizeUrl(raw: string): string {
  * El menú del botón derecho: lo del corrector, cortar, copiar y pegar, y lo de
  * lo que hay seleccionado (vínculo, tabla, imagen, forma, celdas).
  */
-function contextEntries(kind: string, state: EditorState, session: EditorSession, run: (command: string, value?: string) => unknown, info: ContextInfo): MenuEntry[] {
+/** El menú del botón derecho en vista protegida: copiar, abrir el vínculo y guardar la imagen. */
+function readOnlyEntries(state: EditorState, session: EditorSession, doc: string): MenuEntry[] {
+  const C = T.context
+  const out: MenuEntry[] = [{ label: C.copy, kbd: 'Ctrl+C', onSelect: () => session.clipboard('copy') }]
+  const link = session.currentLink()
+  if (link) out.push({ label: C.openLink, onSelect: () => void window.molinoOffice.openLink(link.url) })
+  const image = state.objects.includes('image') ? session.selectedImageUrl() : null
+  if (image) out.push('sep', { label: C.saveImage, onSelect: () => void window.molinoOffice.saveImage(doc, image) })
+  return out
+}
+
+function contextEntries(kind: string, state: EditorState, session: EditorSession, run: (command: string, value?: string) => unknown, info: ContextInfo, doc: string): MenuEntry[] {
   const C = T.context
   const out: MenuEntry[] = []
   const item = (label: string, command: string, value?: string): MenuEntry => ({ label, onSelect: () => void run(command, value) })
@@ -1453,6 +1489,8 @@ function contextEntries(kind: string, state: EditorState, session: EditorSession
     )
     if (link) out.push({ label: C.openLink, onSelect: () => void window.molinoOffice.openLink(link.url) }, item(C.removeLink, 'removeLink'))
     out.push(item(T.tools.comment, 'focusComment'))
+    const image = state.objects.includes('image') ? session.selectedImageUrl() : null
+    if (image) out.push('sep', { label: C.saveImage, onSelect: () => void window.molinoOffice.saveImage(doc, image) })
     return out
   }
   out.push('sep', item(link ? C.editLink : C.addLink, 'link'))
@@ -1469,6 +1507,9 @@ function contextEntries(kind: string, state: EditorState, session: EditorSession
       item(T.tools.mergeCells, 'mergeCells')
     )
   }
+  // Una imagen del documento, como archivo de imagen (como en Word: «Guardar como imagen»).
+  const image = state.objects.includes('image') ? session.selectedImageUrl() : null
+  if (image) out.push('sep', { label: C.saveImage, onSelect: () => void window.molinoOffice.saveImage(doc, image) })
   if (kind === 'word' && (state.objects.includes('image') || state.objects.includes('shape'))) {
     out.push('sep', { heading: T.tools.wrapping }, ...Object.entries(T.options.wrapping).map(([value, label]) => item(label, 'wrapping', value)))
   }

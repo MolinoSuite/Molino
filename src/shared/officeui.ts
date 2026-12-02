@@ -39,6 +39,8 @@ export interface OfficeTab {
   missingFonts: string[]
   /** Se guarda cifrado, con contraseña. */
   locked: boolean
+  /** Vista protegida: descargado de internet, se puede leer pero no cambiar hasta «Habilitar edición». */
+  protectedView: boolean
 }
 
 /** Qué se puede hacer con una fuente que falta (src/main/fontcatalog.ts). */
@@ -252,6 +254,10 @@ export interface OfficeUiApi {
   fromTemplate(id: string): Promise<boolean>
   /** Abrir un vínculo del documento en el navegador (pregunta antes, con el destino). */
   openLink(url: string): Promise<boolean>
+  /** «Guardar como imagen…»: la imagen del documento (``url``, su dirección en el editor), donde elija el usuario. */
+  saveImage(doc: string, url: string): Promise<boolean>
+  /** «Habilitar edición» de un documento en vista protegida. */
+  enableEditing(doc: string): Promise<boolean>
   /**
    * Presentar con la vista del moderador (Presentaciones): la presentación, a
    * pantalla completa en la otra pantalla, y la vista del moderador en esta.

@@ -164,6 +164,14 @@ export const main = {
     filters: { word: 'Documento', cell: 'Hoja de cálculo', slide: 'Presentación', pdf: 'PDF', pdfa: 'PDF/A', images: 'Imágenes' },
     /** «Firmar…»: dónde se guarda el PDF que se abre en Molino PDF para firmarlo. */
     signSave: 'Guardar el PDF para firmarlo',
+    // «Guardar como imagen…» en el menú del botón derecho de una imagen del documento.
+    saveImage: {
+      title: 'Guardar como imagen',
+      name: '{name} - imagen',
+      format: 'Imagen {format}',
+      failed: 'No se pudo guardar la imagen.',
+      convert: 'Esta imagen no se puede guardar como {format}. Guárdala como {original}.'
+    },
     /** «Guardar como»: los formatos que se pueden elegir. */
     formats: {
       '.docx': 'Documento de Word',
@@ -209,5 +217,14 @@ export const main = {
   home: {
     description: 'Todas las apps de Molino, lo nuevo y lo reciente.',
     allFiles: 'Todos los que abre Molino'
+  },
+  // Lo que se pide desde el menú del botón derecho del Explorador (src/main/explorer.ts).
+  explorer: {
+    converting: 'Convirtiendo a PDF',
+    merging: 'Combinando en un PDF',
+    file: '{name} ({done} de {total})',
+    officeNeeded: '«{name}» es un documento de oficina: para convertirlo hace falta Molino Suite.',
+    mergeTwo: 'Para combinar, elige al menos dos archivos.',
+    nothing: 'Molino no sabe convertir estos archivos.'
   }
 }

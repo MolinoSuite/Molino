@@ -360,6 +360,8 @@ def office_open(ctx: Ctx, p: OfficeOpenParams) -> Reply:
     reply = _load(ctx, piece, source, kind, doc_id, folder, extra, name=Path(p.path).name, fonts=fonts, password=p.password)
     item = ctx.engine.office_docs[doc_id]
     item.source, item.source_stat = fetched.path, fetched.stat
+    # Descargado de internet: la aplicacion lo abre en vista protegida, hasta que se habilita la edicion.
+    reply.result["fromInternet"] = fetched.internet
     return reply
 
 

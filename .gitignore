@@ -11,6 +11,8 @@ dist-suite/
 dist-linux/
 build-engine/
 build-linux/
+dist-shell/
+build-shell/
 *.tsbuildinfo
 # Avisos de terceros: se generan al compilar (npm run notices)
 build/THIRD-PARTY-NOTICES.txt

@@ -31,7 +31,7 @@ import { L, fmt, plural } from '@/i18n'
 import { call, query, trackProgress, unwrap } from '@/lib/api'
 import { runBusy } from '@/lib/busy'
 import { formatBytes } from '@/lib/util'
-import { mutate, setTool, toastError } from '@/state/actions'
+import { exportDocAs, mutate, setTool, toastError } from '@/state/actions'
 import { type DocView, useApp } from '@/state/app'
 import type { LayerProps } from '@/viewer/ModeLayers'
 import { readSelection } from '../annotate/selection'
@@ -57,21 +57,7 @@ function Card({ icon, title, text, onClick, disabled }: { icon: ReactNode; title
 }
 
 export function ToolsStage({ doc }: { doc: DocView }) {
-  const exportAs = async (kind: 'text' | 'word', title: string): Promise<void> => {
-    const tracker = trackProgress((info) =>
-      useApp.getState().setBusy({ title, message: info.message, progress: info.total ? info.done / info.total : null })
-    )
-    try {
-      useApp.getState().setBusy({ title, message: '', progress: null })
-      const outcome = unwrap(await window.molino.files.exportAs(doc.id, kind, {}, tracker.callId))
-      if (outcome.done) useApp.getState().toast('success', L.tools.exported)
-    } catch (error) {
-      toastError(error)
-    } finally {
-      tracker.done()
-      useApp.getState().setBusy(null)
-    }
-  }
+  const exportAs = (kind: 'text' | 'word', title: string): Promise<void> => exportDocAs(doc.id, kind, title)
   const protectedNow = doc.state.protection === 'protected'
   return (
     <div className="tools-page">

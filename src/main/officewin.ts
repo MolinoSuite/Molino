@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
+import { readFile, stat, writeFile } from 'node:fs/promises'
 import { crc32, deflateSync } from 'node:zlib'
 import { basename, dirname, extname, join, normalize, parse, resolve, sep } from 'node:path'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, session as sessions, shell, type IpcMainEvent, type IpcMainInvokeEvent, type Session, type WebContents } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, session as sessions, shell, type IpcMainEvent, type IpcMainInvokeEvent, type Session, type WebContents } from 'electron'
 import { EngineError, type EngineClient } from './engine'
 import { fmt, L, lang, locale } from './i18n'
 import { setOfficeSession } from './security'
@@ -310,6 +310,12 @@ interface OpenDoc {
   fontsDismissed: boolean
   /** Se guarda cifrado (el motor tiene su contraseña). */
   locked: boolean
+  /**
+   * Vista protegida, como en Office: el archivo viene de internet (la marca que
+   * ponen el navegador o el correo; el motor la lee, host.from_internet). Se lee
+   * pero no se cambia hasta que el usuario pulsa «Habilitar edición».
+   */
+  protectedView: boolean
 }
 
 interface AppWindow {
@@ -745,8 +751,10 @@ export class OfficeWindows {
           families: new Set(index.families.map((f) => f.toLowerCase()))
         },
         fontsDismissed: false,
-        locked: Boolean(password)
+        locked: Boolean(password),
+        protectedView: path !== null && (result as { fromInternet?: unknown }).fromInternet === true
       }
+      if (open.protectedView) log.info('oficina: documento de internet, en vista protegida')
       win.docs.set(open.doc, open)
       win.order.push(open.doc)
       this.show(win, open.doc)
@@ -869,7 +877,8 @@ export class OfficeWindows {
                 modified: open.modified,
                 hasFile: open.path !== null,
                 missingFonts: open.fontsDismissed ? [] : this.missingFonts(open),
-                locked: open.locked
+                locked: open.locked,
+                protectedView: open.protectedView
               }
             ]
           : []
@@ -1375,6 +1384,69 @@ export class OfficeWindows {
         log.warn(`oficina: no se pudo cambiar la contraseña (${error instanceof EngineError ? error.code : '?'})`)
         return { ok: false, saved: false }
       }
+    })
+    // «Guardar como imagen…» (menú del botón derecho de una imagen): la imagen tal cual está en el
+    // documento, o en PNG o JPEG. Solo se toma el nombre del archivo de la dirección, y tiene que ser
+    // uno de los medios de ese documento (A01:2025).
+    ipcMain.handle('office:saveImage', async (event, raw: unknown) => {
+      const win = this.uiSender(event)
+      const { doc, url } = (typeof raw === 'object' && raw !== null ? raw : {}) as { doc?: unknown; url?: unknown }
+      const open = win && typeof doc === 'string' ? win.docs.get(doc) : undefined
+      if (!win || !open || typeof url !== 'string' || url.length > 4000) return false
+      // El nombre suelto («image-….png», lo insertado), «media/…» o la dirección del documento («…/__doc__/<doc>/media/…»).
+      const found = /^(?:(?:.*?\/)?(?:__doc__\/(o[0-9a-f]{16})\/)?media\/)?([^/?#]+)(?:[?#].*)?$/.exec(url)
+      let name = ''
+      try {
+        name = found ? decodeURIComponent(found[2]) : ''
+      } catch {
+        return false
+      }
+      if (!found || (found[1] && found[1] !== open.doc) || !MEDIA_NAME.test(name)) return false
+      const T = L.main.office.saveImage
+      try {
+        const { binary } = await this.engine.request('office.media', { doc: open.doc, name }, { priority: 8 })
+        if (!binary) throw new Error('sin imagen')
+        const original = extname(name).toLowerCase().replace('.jpeg', '.jpg')
+        const label = (ext: string): string => fmt(T.format, { format: ext.slice(1).toUpperCase() })
+        const choices = [...new Set([original, '.png', '.jpg'])]
+        const folder = open.path ? dirname(open.path) : app.getPath('pictures')
+        const picked = await dialog.showSaveDialog(win.window, {
+          title: T.title,
+          defaultPath: join(folder, `${fmt(T.name, { name: parse(open.name).name })}${original}`),
+          filters: choices.map((ext) => ({ name: label(ext), extensions: ext === '.jpg' ? ['jpg', 'jpeg'] : [ext.slice(1)] }))
+        })
+        if (picked.canceled || !picked.filePath) return false
+        let dest = picked.filePath
+        let ext = extname(dest).toLowerCase().replace('.jpeg', '.jpg')
+        if (!choices.includes(ext)) {
+          dest = `${dest}${original}`
+          ext = original
+        }
+        let data: Buffer = Buffer.from(binary)
+        if (ext !== original) {
+          // A PNG o JPEG con lo que sabe leer Chromium; un dibujo vectorial (EMF, WMF…) no se puede.
+          const image = nativeImage.createFromBuffer(data)
+          if (image.isEmpty()) {
+            this.notify(win, 'warning', fmt(T.convert, { format: ext.slice(1).toUpperCase(), original: original.slice(1).toUpperCase() }))
+            return false
+          }
+          data = ext === '.png' ? image.toPNG() : image.toJPEG(92)
+        }
+        await writeFile(dest, data)
+        return true
+      } catch {
+        this.notify(win, 'error', T.failed)
+        return false
+      }
+    })
+    ipcMain.handle('office:enableEditing', (event, raw: unknown) => {
+      const win = this.uiSender(event)
+      const open = win && typeof raw === 'string' ? win.docs.get(raw) : undefined
+      if (!win || !open) return false
+      open.protectedView = false
+      log.info('oficina: edición habilitada')
+      this.sendTabs(win)
+      return true
     })
     ipcMain.handle('office:showInFolder', (event, raw: unknown) => {
       const win = this.uiSender(event)

@@ -153,6 +153,13 @@ export const main: typeof source = {
     filters: { word: 'Document', cell: 'Spreadsheet', slide: 'Presentation', pdf: 'PDF', pdfa: 'PDF/A', images: 'Images' },
     /** «Firmar…»: dónde se guarda el PDF que se abre en Molino PDF para firmarlo. */
     signSave: 'Save the PDF to sign it',
+    saveImage: {
+      title: 'Save as picture',
+      name: '{name} - picture',
+      format: '{format} image',
+      failed: 'The picture could not be saved.',
+      convert: 'This picture can’t be saved as {format}. Save it as {original}.'
+    },
     formats: {
       '.docx': 'Word document',
       '.odt': 'OpenDocument text',
@@ -193,5 +200,13 @@ export const main: typeof source = {
   home: {
     description: 'All the Molino apps, what’s new and what’s recent.',
     allFiles: 'All files Molino opens'
+  },
+  explorer: {
+    converting: 'Converting to PDF',
+    merging: 'Combining into one PDF',
+    file: '{name} ({done} of {total})',
+    officeNeeded: '“{name}” is an office document: converting it needs Molino Suite.',
+    mergeTwo: 'To combine, choose at least two files.',
+    nothing: 'Molino can’t convert these files.'
   }
 }

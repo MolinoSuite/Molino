@@ -64,7 +64,7 @@ if sys.platform == "win32":
     import msvcrt
 from .aibroker import AI_OPS, AiService
 from .errors import Cancelled, EngineError, denied, invalid, io_error
-from .host import CHUNK, SCAN_TIMEOUT, WORD_TIMEOUT, claim_name, same_path, stat_pair
+from .host import CHUNK, SCAN_TIMEOUT, WORD_TIMEOUT, claim_name, from_internet, same_path, stat_pair
 from .i18n import N_, _
 from .protocol import FrameWriter, ProtocolError, read_frame
 
@@ -787,7 +787,8 @@ class Broker:
         grant.readers[token] = (handle, limit, [0])
         with self._lock:
             self._known.add(_key(str(path)))
-        return {"handle": token, "path": str(path), "name": path.name, "stat": [info.st_size, info.st_mtime_ns]}, b""
+        result = {"handle": token, "path": str(path), "name": path.name, "stat": [info.st_size, info.st_mtime_ns]}
+        return {**result, "internet": from_internet(path)}, b""
 
     def _fs_read(self, grant: Grant, params: dict[str, Any], _payload: bytes) -> tuple[dict[str, Any], bytes]:
         entry = grant.readers.get(_text(params, "handle", 64))

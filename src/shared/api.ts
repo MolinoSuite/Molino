@@ -37,6 +37,15 @@ export interface CallOptions {
   priority?: number
 }
 
+/** Las herramientas de Molino PDF que se piden desde el menú del Explorador con el PDF ya abierto (src/main/explorer.ts). */
+export type ExplorerTool = 'optimize' | 'protect' | 'word'
+
+/** El aviso de «trabajando» que pone el proceso principal (convertir desde el menú del Explorador); null lo quita. */
+export interface BusyNotice {
+  title: string
+  message: string
+}
+
 export type OpenOutcome =
   | {
       ok: true
@@ -45,6 +54,8 @@ export type OpenOutcome =
       print?: boolean
       /** Abierto para firmarlo (el PDF de un documento de Documentos, Hojas o Presentaciones): en el modo Firmar. */
       sign?: boolean
+      /** Abierto desde el menú del Explorador (o del gestor de archivos) para usar una herramienta: sale su cuadro. */
+      tool?: ExplorerTool
     }
   | {
       ok: false
@@ -186,6 +197,8 @@ export interface MolinoApi {
     openRecent(id: string): Promise<Envelope<OpenOutcome[]>>
     retryOpen(token: string, password: string): Promise<Envelope<OpenOutcome>>
     onOpened(listener: (outcomes: OpenOutcome[]) => void): () => void
+    /** El proceso principal trabaja en algo que pidió el Explorador (convertir a PDF, combinar). */
+    onBusy(listener: (busy: BusyNotice | null) => void): () => void
     /** Avisa de que la interfaz ya escucha: se entregan los archivos pendientes de abrir. */
     ready(): void
     save(doc: string, force?: boolean): Promise<Envelope<SaveOutcome>>

@@ -841,7 +841,13 @@ export const office: typeof es = {
     addLink: 'Link…',
     editLink: 'Edit link…',
     openLink: 'Open link',
-    removeLink: 'Remove link'
+    removeLink: 'Remove link',
+    saveImage: 'Save as picture…'
+  },
+  protectedView: {
+    title: 'Protected view.',
+    message: 'This file comes from the internet and could be unsafe. Unless you need to change it, it’s safer to leave it like this.',
+    enable: 'Enable editing'
   },
   notice: {
     title: 'Notice',

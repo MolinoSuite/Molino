@@ -14,15 +14,16 @@
 //   inicio común) más las de Molino PDF, Documentos, Hojas y Presentaciones
 //   (build/linux/apps), con sus iconos y sus tipos de archivo.
 // - El comando «molino» de la línea de órdenes en los dos (build/linux/after-install.tpl).
+// - El menú del botón derecho de los gestores de archivos (src/main/linuxMenus.ts).
 // - El .deb trae el perfil de AppArmor que necesita Electron en Ubuntu 24.04; la
 //   AppImage solo apaga el aislamiento de Chromium si el sistema no lo permite.
 // - Lo necesario para la actualización automática (latest-linux*.yml), con los
 //   paquetes en GitHub Releases.
 import { createRequire } from 'node:module'
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { arch as hostArch } from 'node:os'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const require = createRequire(import.meta.url)
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -91,6 +92,24 @@ if (suite) {
   }
 }
 
+// El menú del botón derecho de Archivos, Dolphin, Nemo y Caja (src/main/linuxMenus.ts, que
+// también usa la AppImage): «Molino PDF ▸ Convertir a PDF…», en /usr/share.
+const { fileManagerMenus } = await import(pathToFileURL(join(root, 'src', 'main', 'linuxMenus.ts')).href)
+const menus = fileManagerMenus({
+  id: executableName,
+  icon: suite ? 'molino-suite-pdf' : 'molino-pdf',
+  command: `/usr/bin/${executableName}`,
+  office: suite,
+  nautilusSkipIf: suite ? null : '/usr/share/nautilus-python/extensions/molino-suite.py'
+})
+for (const menu of menus) {
+  const file = join(work, 'menus', ...menu.path.split('/'))
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, menu.text, { mode: menu.mode })
+  chmodSync(file, 0o644)
+  fpm.push(`${file}=/usr/share/${menu.path}`)
+}
+
 // La configuración de siempre, con lo de Linux encima.
 const yaml = require('js-yaml')
 const base = yaml.load(readFileSync(join(root, 'electron-builder.yml'), 'utf8'))
@@ -156,7 +175,9 @@ const config = {
     // firma con el DNIe).
     recommends: [
       'bubblewrap', 'sane-utils', 'sane-airscan', 'cups-client', 'fonts-liberation', 'fonts-crosextra-carlito', 'fonts-crosextra-caladea',
-      'opensc-pkcs11', 'pcscd', 'p11-kit-modules', 'pinentry-gnome3 | pinentry-qt | pinentry-gtk2'
+      'opensc-pkcs11', 'pcscd', 'p11-kit-modules', 'pinentry-gnome3 | pinentry-qt | pinentry-gtk2',
+      // El menú del botón derecho en Archivos de GNOME (src/main/linuxMenus.ts).
+      'python3-nautilus'
     ],
     fpm,
     artifactName: `${executableName}_\${version}_\${arch}.\${ext}`
@@ -171,8 +192,9 @@ const config = {
       '(openssl-libs or libopenssl3)', '(sqlite-libs or libsqlite3-0)'
     ],
     // Recomendados (dnf los instala si puede): para firmar con el DNIe y otras
-    // tarjetas, OpenSC, el servicio del lector y pinentry, como en el .deb.
-    fpm: ['--rpm-tag', 'Recommends: opensc', '--rpm-tag', 'Recommends: pcsc-lite', '--rpm-tag', 'Recommends: pinentry', ...fpm],
+    // tarjetas, OpenSC, el servicio del lector y pinentry, como en el .deb; y el menú
+    // del botón derecho en Archivos de GNOME.
+    fpm: ['--rpm-tag', 'Recommends: opensc', '--rpm-tag', 'Recommends: pcsc-lite', '--rpm-tag', 'Recommends: pinentry', '--rpm-tag', 'Recommends: nautilus-python', ...fpm],
     artifactName: `${executableName}-\${version}.\${arch}.\${ext}`
   },
   appImage: { artifactName: `${executableName}-\${version}-\${arch}.\${ext}` },

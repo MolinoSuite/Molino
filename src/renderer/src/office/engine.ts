@@ -298,6 +298,11 @@ export class EditorSession {
   private rereadCell: () => void = () => undefined
   /** Documentos: recortando una imagen. */
   private cropping = false
+  /** Vista protegida (descargado de internet): el editor solo deja leer hasta «Habilitar edición». */
+  private protectedView = false
+  /** La restricción que quiere el propio editor (la protección del documento, formularios…). */
+  private ownRestriction: unknown = 0
+  private setRestriction: ((value: unknown, ...rest: unknown[]) => void) | null = null
   /** Documentos: lo que va contando el editor para «Contar palabras». */
   private docInfo: Record<string, number> = {}
   private statsDone: ((stats: Record<string, number>) => void) | null = null
@@ -357,6 +362,7 @@ export class EditorSession {
         if (!api || !api.asc_registerCallback) return void setTimeout(waitApi, 50)
         this.ew = w
         this.api = api
+        this.guardRestriction(api)
         this.listen()
         this.watchSelection(w)
         this.watchPresses(w, tab)
@@ -374,6 +380,40 @@ export class EditorSession {
       else frame.addEventListener('load', waitApi, { once: true })
     }
     findEditor()
+  }
+
+  /** Vista protegida: el documento se lee, se selecciona y se copia, pero no se cambia. */
+  setProtected(on: boolean): void {
+    if (this.protectedView === on) return
+    this.protectedView = on
+    this.applyProtection()
+  }
+
+  /**
+   * El editor pone su restricción al cargar (DocProtection.onAppReady la deja en
+   * «ninguna» si el documento no está protegido), y la pisaría. Así, mientras
+   * haya vista protegida, lo que pida se guarda y queda «solo lectura»; al
+   * habilitar la edición, se aplica lo último que pidió.
+   */
+  private guardRestriction(api: Api): void {
+    const original = api.asc_setRestriction
+    if (typeof original !== 'function') return
+    this.setRestriction = (value, ...rest) => original.call(api, value, ...rest)
+    api.asc_setRestriction = (value: unknown, ...rest: unknown[]): void => {
+      this.ownRestriction = value
+      this.setRestriction?.(this.protectedView ? this.ew.Asc.c_oAscRestrictionType.View : value, ...rest)
+    }
+    // Sin vista protegida no hay nada que poner (y antes de cargar el documento, mejor no tocarlo).
+    if (this.protectedView) this.applyProtection()
+  }
+
+  private applyProtection(): void {
+    if (!this.setRestriction) return
+    try {
+      this.setRestriction(this.protectedView ? this.ew.Asc.c_oAscRestrictionType.View : this.ownRestriction)
+    } catch {
+      /* sin restricciones en este editor */
+    }
   }
 
   /** La ventana del editor (para el teclado y las pruebas). */
@@ -1850,6 +1890,37 @@ export class EditorSession {
   }
 
   /** El vínculo donde está el cursor (o el de la celda activa). */
+  /**
+   * La imagen seleccionada (una foto o un dibujo pegado, no una forma ni un
+   * gráfico): su dirección dentro del documento, para «Guardar como imagen».
+   */
+  selectedImageUrl(): string | null {
+    if (!this.api) return null
+    try {
+      const T = this.ew.Asc.c_oAscTypeSelectElement
+      if (this.kind === 'cell') {
+        for (const el of this.api.asc_getGraphicObjectProps() || []) {
+          if (el.asc_getObjectType() !== T.Image) continue
+          const url = el.asc_getObjectValue()?.asc_getImageUrl?.()
+          if (typeof url === 'string' && url) return url
+        }
+        return null
+      }
+      for (const el of this.api.getSelectedElements() || []) {
+        if (el.get_ObjectType() !== T.Image) continue
+        const value = el.get_ObjectValue()
+        if (value.get_ChartProperties?.()) continue
+        const shape = value.get_ShapeProperties?.()
+        if (shape && !shape.get_FromImage?.()) continue
+        const url = value.get_ImageUrl?.()
+        if (typeof url === 'string' && url) return url
+      }
+    } catch {
+      return null
+    }
+    return null
+  }
+
   currentLink(): { text: string; url: string; tip: string } | null {
     if (!this.api) return null
     try {
@@ -2694,6 +2765,7 @@ export class EditorSession {
       } catch {
         /* sin reglas en esta versión */
       }
+      if (this.protectedView) this.applyProtection()
       this.changed()
       this.focus()
     }

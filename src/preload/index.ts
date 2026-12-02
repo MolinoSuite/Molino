@@ -57,6 +57,7 @@ const api: MolinoApi = {
     openRecent: (id) => ipcRenderer.invoke('files:openRecent', id),
     retryOpen: (token, password) => ipcRenderer.invoke('files:retryOpen', { token, password }),
     onOpened: (listener) => subscribe('files:opened', listener),
+    onBusy: (listener) => subscribe('files:busy', listener),
     ready: () => ipcRenderer.send('app:ready'),
     save: (doc, force) => ipcRenderer.invoke('files:save', { doc, force }),
     saveAs: (doc, suggestedName) => ipcRenderer.invoke('files:saveAs', { doc, suggestedName }),

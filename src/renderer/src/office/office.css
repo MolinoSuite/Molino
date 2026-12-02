@@ -525,6 +525,39 @@ body,
   padding: 0 6px 6px;
 }
 
+/* Vista protegida, como en Office: la barra de herramientas, apagada (no se puede
+   usar: inert), y debajo una franja amarilla con «Habilitar edición», sin tapar
+   el documento. */
+.office-toolbar-guard {
+  display: contents;
+}
+.office-toolbar-guard.off > * {
+  opacity: 0.45;
+}
+.office-main.protected {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+.office-protected-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 12px 8px;
+  padding: 8px 10px 8px 14px;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--warning) 16%, var(--bg-surface));
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.office-protected-notice svg {
+  flex: none;
+  color: var(--warning);
+}
+.office-protected-notice .btn {
+  flex: none;
+}
+
 /* Fuentes que faltan: el aviso, encima del documento, y el cuadro. */
 .office-fonts-notice {
   position: absolute;

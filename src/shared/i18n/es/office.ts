@@ -851,7 +851,14 @@ export const office = {
     addLink: 'Vínculo…',
     editLink: 'Editar el vínculo…',
     openLink: 'Abrir el vínculo',
-    removeLink: 'Quitar el vínculo'
+    removeLink: 'Quitar el vínculo',
+    saveImage: 'Guardar como imagen…'
+  },
+  /** Vista protegida: un documento descargado de internet (ProtectedView.tsx). */
+  protectedView: {
+    title: 'Vista protegida.',
+    message: 'Este archivo viene de internet y puede ser peligroso. Si no necesitas cambiarlo, es más seguro dejarlo así.',
+    enable: 'Habilitar edición'
   },
   /** Los avisos del editor (con el aspecto de Molino). */
   notice: {

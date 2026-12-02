@@ -89,6 +89,8 @@ jobs:
       - name: Store package (unsigned)
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          # The File Explorer right-click menu (shell/molino-shell.cpp), x64 like the rest of the package.
+          node scripts/build-shell.mjs x64
           npm run notices
           npx --no-install electron-builder --win appx --x64 --publish never
           if (-not (Test-Path dist\MolinoPDF.appx)) { throw 'No Store package was built.' }

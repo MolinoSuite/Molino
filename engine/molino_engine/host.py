@@ -53,6 +53,7 @@ class Fetched:
     name: str
     size: int
     stat: tuple[int, int]  # tamano y fecha de modificacion (para avisar si cambia en el disco)
+    internet: bool = False  # descargado de internet (from_internet): se abre en vista protegida
 
 
 @dataclass(frozen=True, repr=False)
@@ -64,6 +65,43 @@ class TrustMaterial:
 
     def __repr__(self) -> str:
         return "<TrustMaterial>"
+
+
+# Las zonas de Windows que cuentan como «de internet»: 3 (internet) y 4 (sitios restringidos).
+_INTERNET_ZONES = frozenset({3, 4})
+
+
+def from_internet(path: Path | str) -> bool:
+    """¿Lo marco el sistema como descargado de internet (o adjunto de un correo)?
+
+    En Windows, la marca de la Web: el flujo ``Zone.Identifier`` que ponen los
+    navegadores, Outlook y el Explorador al descomprimir, con su zona. En Linux,
+    el atributo ``user.xdg.origin.url`` que ponen Chrome, Chromium y otros
+    navegadores. Sin marca, o si no se puede leer, no.
+    """
+    if sys.platform == "win32":
+        try:
+            with open(f"{path}:Zone.Identifier", "rb") as fh:
+                raw = fh.read(8192)
+        except OSError:
+            return False
+        text = raw.decode("utf-16", "replace") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8", "replace")
+        for line in text.splitlines():
+            key, _sep, value = line.partition("=")
+            if key.strip().lower() == "zoneid":
+                try:
+                    return int(value.strip()) in _INTERNET_ZONES
+                except ValueError:
+                    return False
+        return False
+    getxattr = getattr(os, "getxattr", None)
+    if getxattr is None:
+        return False
+    try:
+        origin = getxattr(path, "user.xdg.origin.url")
+    except OSError:
+        return False
+    return origin.strip().lower().startswith((b"http:", b"https:", b"ftp:"))
 
 
 def stat_pair(path: Path | str) -> tuple[int, int]:
@@ -104,7 +142,7 @@ class DirectHost:
             if isinstance(exc, OSError):
                 raise io_error(_("No se pudo leer el archivo.")) from exc
             raise
-        return Fetched(str(path), path.name, size, stamp)
+        return Fetched(str(path), path.name, size, stamp, from_internet(path))
 
     def check_output(self, raw: str, suffixes: tuple[str, ...]) -> str:
         return str(paths.output_file(raw, suffixes=suffixes))
@@ -425,7 +463,9 @@ class BrokeredHost:
                 self._call("fs.close", {"handle": handle}, b"")
             except EngineError:
                 pass
-        return Fetched(_text(opened.get("path")), _text(opened.get("name"), 1024), received, _stat(opened.get("stat")))
+        return Fetched(
+            _text(opened.get("path")), _text(opened.get("name"), 1024), received, _stat(opened.get("stat")), opened.get("internet") is True
+        )
 
     def check_output(self, raw: str, suffixes: tuple[str, ...]) -> str:
         result, _ = self._call("fs.checkOutput", {"path": raw, "suffixes": list(suffixes)}, b"")

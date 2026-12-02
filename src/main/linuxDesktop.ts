@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import type { OfficeKind } from '@shared/officeui'
 import { edition } from './edition'
+import { MIME_TYPES as MENU_MIME_TYPES } from './linuxMenus'
 
 /**
  * Linux: las apps de Molino en el escritorio. Sus accesos (.desktop) los pone el
@@ -21,18 +22,7 @@ export function desktopFile(app: LinuxApp | 'home'): string {
 }
 
 /** Los tipos de archivo de cada app (los mismos que en sus .desktop). */
-export const MIME_TYPES: Record<LinuxApp, string[]> = {
-  pdf: ['application/pdf'],
-  word: [
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    'application/msword',
-    'application/vnd.oasis.opendocument.text',
-    'application/rtf',
-    'text/rtf'
-  ],
-  cell: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel', 'application/vnd.oasis.opendocument.spreadsheet', 'text/csv'],
-  slide: ['application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.ms-powerpoint', 'application/vnd.oasis.opendocument.presentation']
-}
+export const MIME_TYPES: Record<LinuxApp, string[]> = MENU_MIME_TYPES
 
 const XDG_MIME = ['/usr/bin/xdg-mime', '/bin/xdg-mime'].find((path) => existsSync(path)) ?? null
 

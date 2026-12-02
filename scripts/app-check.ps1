@@ -155,6 +155,52 @@ function Test-Molino([string] $exe, [string] $pdf, [string] $log, [string[]] $ar
     finally { Stop-Molino $process }
 }
 
+# The File Explorer right-click menu (shell/molino-shell.cpp), asked the way File
+# Explorer asks it (scripts/explorer-menu.cs): the right entries for each kind of
+# file, and "Convert to PDF" on an image leaves its PDF next to it, made by the
+# Store app (with its package identity and data folder).
+function Test-ExplorerMenu([string] $folder, [string] $log) {
+    Add-Type -Path (Join-Path $PSScriptRoot 'explorer-menu.cs')
+    $clsid = 'AE2BC17D-18BC-4CA3-B994-9575116881B2'
+    $png = Join-Path $folder 'menu.png'
+    [System.IO.File]::WriteAllBytes($png, [Convert]::FromBase64String('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='))
+    $pdf = Join-Path $folder 'check.pdf'
+    $txt = Join-Path $folder 'menu.txt'
+    Set-Content -Path $txt -Value 'not for Molino' -Encoding ascii
+    $cases = @(
+        @{ files = @($png); count = 1 },
+        @{ files = @($pdf); count = 4 },
+        @{ files = @($png, $pdf); count = 1 },
+        @{ files = @($txt); count = 0 },
+        @{ files = @($pdf, $txt); count = 0 }
+    )
+    foreach ($case in $cases) {
+        $shown = [MolinoCheck.Menu]::Show($clsid, [string[]] $case.files)
+        $names = ($case.files | ForEach-Object { Split-Path $_ -Leaf }) -join ' + '
+        "  menu for ${names}: $(if ($shown) { $shown } else { '(none)' })"
+        $entries = if ($shown) { @(($shown -replace '^Molino PDF: ', '') -split ', ') } else { @() }
+        if ($case.count -gt 0 -and $shown -notmatch '^Molino PDF: ') { throw "The right-click menu for $names is not Molino PDF's." }
+        if ($entries.Count -ne $case.count) { throw "The right-click menu for $names has $($entries.Count) entries, not $($case.count)." }
+    }
+    $convert = (([MolinoCheck.Menu]::Show($clsid, [string[]] @($png))) -replace '^Molino PDF: ', '')
+    $started = Get-Date
+    [MolinoCheck.Menu]::Click($clsid, [string[]] @($png), $convert)
+    $made = Join-Path $folder 'menu.pdf'
+    $deadline = $started.AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline -and -not ((Test-Path $made) -and (Get-Item $made).Length -gt 0)) { Start-Sleep -Milliseconds 700 }
+    try {
+        if (-not (Test-Path $made)) { throw "`"$convert`" did not leave menu.pdf next to the image within $TimeoutSeconds s." }
+        $head = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($made), 0, 5)
+        if ($head -ne '%PDF-') { throw 'menu.pdf is not a PDF.' }
+        if ((Read-Log $log) -notmatch 'iniciado \(Microsoft Store\)') { throw 'The right-click menu did not start the Store app.' }
+        "explorer menu: entries right, `"$convert`" made a PDF in $([int]((Get-Date) - $started).TotalSeconds) s"
+    }
+    finally {
+        Get-Process Molino -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*\WindowsApps\*' } | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 1
+    }
+}
+
 if ($env:GITHUB_ACTIONS -ne 'true') {
     throw 'The check installs Molino PDF for the current user: it only runs on GitHub build machines.'
 }
@@ -211,6 +257,8 @@ try {
             if ((Read-Log $log) -notmatch 'iniciado \(Microsoft Store\)') { throw 'Molino PDF did not start as the Store version.' }
             if (-not $hadUsual -and (Test-Path $usual)) { throw 'The Store version wrote to %LOCALAPPDATA%\Molino instead of its package folder.' }
             'store package: data in the package folder'
+            Remove-Item $log -ErrorAction SilentlyContinue
+            Test-ExplorerMenu $folder $log
         }
         finally {
             Get-Process Molino -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*\WindowsApps\*' } | Stop-Process -Force -ErrorAction SilentlyContinue

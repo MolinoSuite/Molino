@@ -86,6 +86,8 @@ const ui: OfficeUiApi = {
   clipboard: (action) => ipcRenderer.invoke('office:clipboard', action),
   copyText: (text) => ipcRenderer.invoke('office:copyText', text),
   openLink: (url) => ipcRenderer.invoke('office:openLink', url),
+  saveImage: (doc, url) => ipcRenderer.invoke('office:saveImage', { doc, url }),
+  enableEditing: (doc) => ipcRenderer.invoke('office:enableEditing', doc),
   templates: () => ipcRenderer.invoke('office:templates'),
   fromTemplate: (id) => ipcRenderer.invoke('office:fromTemplate', id),
   presenter: {
