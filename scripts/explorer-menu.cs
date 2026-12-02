@@ -105,6 +105,17 @@ namespace MolinoCheck
             return children;
         }
 
+        /// <summary>Whether Windows can start that menu at all (its DLL loads on this machine).</summary>
+        public static bool Loads(string clsid)
+        {
+            Guid id = new Guid(clsid);
+            Guid iid = IID_IExplorerCommand;
+            IExplorerCommand root;
+            if (CoCreateInstance(ref id, IntPtr.Zero, CLSCTX_LOCAL_SERVER, ref iid, out root) < 0) return false;
+            Marshal.ReleaseComObject(root);
+            return true;
+        }
+
         /// <summary>What the menu shows for these files ("" if it is hidden).</summary>
         public static string Show(string clsid, string[] paths)
         {

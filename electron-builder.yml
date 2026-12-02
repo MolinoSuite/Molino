@@ -52,6 +52,10 @@ win:
     - from: dist-shell/x64
       to: .
       filter: [molino-shell.dll, molino-pdf.ico]
+    # La misma para el Explorador de Windows ARM, que es ARM64 (su identificador, en el manifiesto).
+    - from: dist-shell/arm64
+      to: .
+      filter: [molino-shell-arm64.dll]
   fileAssociations:
     # En el paquete de la Store, «Abrir con» y «Aplicaciones predeterminadas» de los PDF.
     - ext: pdf

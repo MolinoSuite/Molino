@@ -17,6 +17,8 @@
             <com:ComServer>
               <com:SurrogateServer DisplayName="Molino PDF">
                 <com:Class Id="AE2BC17D-18BC-4CA3-B994-9575116881B2" Path="app\molino-shell.dll" ThreadingModel="STA" />
+                <!-- La misma, ARM64: la que carga el Explorador de Windows ARM (el paquete es x64 y lleva las dos). -->
+                <com:Class Id="B598FC56-5341-4605-B67C-BBAB60A37EBE" Path="app\molino-shell-arm64.dll" ThreadingModel="STA" />
               </com:SurrogateServer>
             </com:ComServer>
           </com:Extension>
@@ -24,6 +26,7 @@
             <desktop4:FileExplorerContextMenus>
               <desktop5:ItemType Type="*">
                 <desktop5:Verb Id="MolinoPDF" Clsid="AE2BC17D-18BC-4CA3-B994-9575116881B2" />
+                <desktop5:Verb Id="MolinoPDFArm64" Clsid="B598FC56-5341-4605-B67C-BBAB60A37EBE" />
               </desktop5:ItemType>
             </desktop4:FileExplorerContextMenus>
           </desktop4:Extension>

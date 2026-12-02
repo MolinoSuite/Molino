@@ -158,10 +158,20 @@ function Test-Molino([string] $exe, [string] $pdf, [string] $log, [string[]] $ar
 # The File Explorer right-click menu (shell/molino-shell.cpp), asked the way File
 # Explorer asks it (scripts/explorer-menu.cs): the right entries for each kind of
 # file, and "Convert to PDF" on an image leaves its PDF next to it, made by the
-# Store app (with its package identity and data folder).
+# Store app (with its package identity and data folder). The package (x64) has
+# the menu twice, x64 and ARM64: File Explorer only loads the one of its own
+# architecture, so only that one may load here.
 function Test-ExplorerMenu([string] $folder, [string] $log) {
     Add-Type -Path (Join-Path $PSScriptRoot 'explorer-menu.cs')
-    $clsid = 'AE2BC17D-18BC-4CA3-B994-9575116881B2'
+    $menus = [ordered]@{ x64 = 'AE2BC17D-18BC-4CA3-B994-9575116881B2'; arm64 = 'B598FC56-5341-4605-B67C-BBAB60A37EBE' }
+    # The machine's own architecture, not this process's (which may be emulated).
+    $native = if ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+    $clsid = $menus[$native]
+    foreach ($arch in $menus.Keys) {
+        $loads = [MolinoCheck.Menu]::Loads($menus[$arch])
+        "  $arch menu on this $native Windows: $(if ($loads) { 'loads' } else { 'does not load' })"
+        if ($loads -ne ($arch -eq $native)) { throw "The $arch right-click menu $(if ($loads) { 'loads' } else { 'does not load' }) on $native Windows: File Explorer would show Molino PDF $(if ($loads) { 'twice' } else { 'no menu' })." }
+    }
     $png = Join-Path $folder 'menu.png'
     [System.IO.File]::WriteAllBytes($png, [Convert]::FromBase64String('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='))
     $pdf = Join-Path $folder 'check.pdf'
@@ -193,7 +203,7 @@ function Test-ExplorerMenu([string] $folder, [string] $log) {
         $head = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($made), 0, 5)
         if ($head -ne '%PDF-') { throw 'menu.pdf is not a PDF.' }
         if ((Read-Log $log) -notmatch 'iniciado \(Microsoft Store\)') { throw 'The right-click menu did not start the Store app.' }
-        "explorer menu: entries right, `"$convert`" made a PDF in $([int]((Get-Date) - $started).TotalSeconds) s"
+        "explorer menu ($native): entries right, `"$convert`" made a PDF in $([int]((Get-Date) - $started).TotalSeconds) s"
     }
     finally {
         Get-Process Molino -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*\WindowsApps\*' } | Stop-Process -Force -ErrorAction SilentlyContinue

@@ -24,7 +24,7 @@
     "electron:install": "node node_modules/electron/install.js",
     "engine:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-engine.ps1",
     "notices": "engine\\.venv\\Scripts\\python.exe scripts/third_party_notices.py",
-    "shell:build": "node scripts/build-shell.mjs x64",
+    "shell:build": "node scripts/build-shell.mjs x64 arm64",
     "dist:store": "npm run build && npm run engine:build && npm run shell:build && npm run notices && electron-builder --win appx --x64 --publish never",
     "dist:suite": "npm run build && npm run engine:build && npm run shell:build && npm run notices && node scripts/make-suite-msix.mjs"
   },

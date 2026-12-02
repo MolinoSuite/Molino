@@ -287,7 +287,14 @@ class CommandList : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IEnumExpl
 }  // namespace
 
 // El mismo identificador que el manifiesto del paquete (build/appx-manifest y build/suite).
-class __declspec(uuid("AE2BC17D-18BC-4CA3-B994-9575116881B2")) MolinoCommand
+// Uno por arquitectura: el paquete (x64) lleva las dos DLL, y el Explorador solo puede
+// cargar la suya (en un Windows ARM, la ARM64), así que el menú sale una sola vez.
+#if defined(_M_ARM64)
+#define MOLINO_SHELL_CLSID "B598FC56-5341-4605-B67C-BBAB60A37EBE"
+#else
+#define MOLINO_SHELL_CLSID "AE2BC17D-18BC-4CA3-B994-9575116881B2"
+#endif
+class __declspec(uuid(MOLINO_SHELL_CLSID)) MolinoCommand
     : public RuntimeClass<RuntimeClassFlags<ClassicCom>, IExplorerCommand> {
  public:
   IFACEMETHODIMP GetTitle(IShellItemArray*, PWSTR* name) override { return SHStrDupW(L"Molino PDF", name); }
