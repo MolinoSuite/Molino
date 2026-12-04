@@ -18,9 +18,8 @@ que empezara como una pagina se leerian con el lector de paginas web de x2t, sin
 pasar por htmlfix.py (y, sin aislamiento, saltandose la regla de broker.py).
 Aqui se repiten los pasos 2 y 3 y se exige que salga lo del nombre. El zip lo
 lee x2t con minizip, que lo busca y lo recorre a su manera: antes se comprueba
-que Python ve exactamente lo mismo (``office.zip_is_safe``). El paso 1
-no se puede repetir sin leer el OLE: de un archivo que empieza como un OLE solo
-se rechaza lo que llevaria a ese lector si x2t no lo abriera como OLE.
+que Python ve exactamente lo mismo (``office.zip_is_safe``). El paso 1 lo
+repite ole.py, que lee el OLE como POLE (la biblioteca de x2t).
 """
 
 from __future__ import annotations
@@ -29,7 +28,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
-from . import office
+from . import office, ole
 
 OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _BUFFER = 4096  # lo que lee x2t del principio (y, para las paginas, del final)
@@ -38,6 +37,16 @@ UNCLEAR = "?"
 # Lo que lleva al lector de paginas web de x2t (o al de FB2, parecido).
 WEB = frozenset({"epub", "html", "mht", "fb2"})
 IWORK_SUFFIXES = frozenset({".pages", ".numbers", ".key"})
+# Los que son un OLE: Word, Excel y PowerPoint 97-2003 (ole.py)...
+_OLE_SUFFIXES = {".doc": ole.DOC, ".dot": ole.DOC, ".xls": ole.XLS, ".ppt": ole.PPT}
+_OLE_KINDS = {"word": ole.DOC, "cell": ole.XLS, "slide": ole.PPT}
+# ... y los modernos cuando llevan contrasena (dentro, el documento cifrado).
+ENCRYPTABLE_SUFFIXES = frozenset(
+    {
+        ".docx", ".docm", ".dotx", ".dotm", ".xlsx", ".xlsm", ".xltx", ".xltm", ".xlsb",
+        ".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm",
+    }
+)
 
 # Los tipos de [Content_Types].xml, en el orden en que los busca x2t.
 _OOXML = tuple(
@@ -314,11 +323,14 @@ def _allowed(suffix: str, kind: str) -> frozenset[str | None]:
 def reads_as_named(path: Path, suffix: str, kind: str) -> bool:
     """Que x2t lea ``path`` (llamado ``source<suffix>``) como lo que dice su nombre.
 
-    Lo que empieza como un OLE lo abre x2t antes como tal, si puede; si no, que
-    al menos no vaya al lector de paginas web."""
+    Lo que empieza como un OLE lo abre x2t como tal (paso 1) y no mira nada mas:
+    tiene que ser un Word, Excel o PowerPoint 97-2003 con ese nombre, o un
+    documento moderno cifrado (ole.py). Lo demas, ni con rarezas, no se abre."""
     with open(path, "rb") as fh:
         head = fh.read(len(OLE))
-    found = x2t_reads(path, suffix)
     if head == OLE:
-        return found not in WEB and found != UNCLEAR
-    return found in _allowed(suffix, kind)
+        found = ole.kind(path)
+        if suffix in _OLE_SUFFIXES:
+            return found == _OLE_SUFFIXES[suffix] == _OLE_KINDS.get(kind)
+        return suffix in ENCRYPTABLE_SUFFIXES and found == ole.ENCRYPTED
+    return x2t_reads(path, suffix) in _allowed(suffix, kind)

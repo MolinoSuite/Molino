@@ -22,6 +22,13 @@ const MAX_PROGRESS_TEXT = 32_000
 /** Tiempo máximo para operaciones que deberían ser inmediatas (dibujar, leer texto…). */
 const WATCHDOG_MS = 60_000
 const WATCHED = /^(page\.|doc\.(describe|outline|undo|redo)|obj\.|annot\.|form\.(?!autoDetect)|fonts\.)/
+/**
+ * Abrir lo que llega de fuera: sus conversiones tienen su propio límite (x2t,
+ * 10 minutos; las demás, 5), pero lo que se cuelgue antes o fuera de ellas (un
+ * PDF malformado al abrirlo) no atiende ni la cancelación.
+ */
+const OPEN_WATCHDOG_MS = 15 * 60_000
+const WATCHED_OPEN = /^(doc\.(open|openDjvu|fromImages)|office\.(open|readOther))$/
 
 export class EngineError extends Error {
   readonly code: string
@@ -360,13 +367,14 @@ export class EngineClient extends EventEmitter {
     this.inflight = job
     this.child.stdin.write(job.frame)
     if (job.binary?.length) this.child.stdin.write(job.binary)
-    if (WATCHED.test(job.method)) {
+    const limit = WATCHED.test(job.method) ? WATCHDOG_MS : WATCHED_OPEN.test(job.method) ? OPEN_WATCHDOG_MS : 0
+    if (limit) {
       job.timer = setTimeout(() => {
         // Un PDF malformado puede dejar colgado al intérprete: mejor reiniciar
         // el motor que dejar la aplicación bloqueada para siempre.
         log.error(`sin respuesta a ${job.method}; se reinicia el motor`)
         this.child?.kill()
-      }, WATCHDOG_MS)
+      }, limit)
     }
   }
 

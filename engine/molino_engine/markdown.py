@@ -21,9 +21,9 @@ from __future__ import annotations
 
 import re
 from html.parser import HTMLParser
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from docx import Document
 from docx.enum.style import WD_STYLE_TYPE
@@ -601,8 +601,8 @@ def _front_matter(text: str) -> str:
     return f"{fence}yaml\n{body}\n{fence}\n{text[end + 5:]}"
 
 
-def markdown_to_docx(text: str, dest: Path, check_cancel: Callable[[], None] | None = None) -> None:
-    """Escribe en ``dest`` el .docx de un Markdown (ver el principio del modulo)."""
+def markdown_to_docx(text: str, dest: Path | IO[bytes], check_cancel: Callable[[], None] | None = None) -> None:
+    """Escribe en ``dest`` (un archivo o en memoria) el .docx de un Markdown (ver el principio del modulo)."""
     text = _front_matter(text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff"))
     parser = MarkdownIt("commonmark", {"html": True, "maxNesting": 20}).enable(["table", "strikethrough"])
     doc = Document()
@@ -620,7 +620,7 @@ def markdown_to_docx(text: str, dest: Path, check_cancel: Callable[[], None] | N
     if section is not None:
         body.append(section)
     doc.core_properties.title = ""
-    doc.save(str(dest))
+    doc.save(str(dest) if isinstance(dest, Path) else dest)
 
 
 # ============================================================ de .docx a Markdown
@@ -642,6 +642,60 @@ def _escape_start(line: str) -> str:
 
 def _is_mono(name: str | None) -> bool:
     return bool(name) and any(hint in name.lower() for hint in _MONO_HINTS)
+
+
+# python-docx saca el texto de un tramo, los tramos y vinculos de un parrafo y los
+# parrafos y tablas del cuerpo con uniones XPath («w:br | w:t | ...»), y libxml2
+# tarda el cuadrado en juntarlas: un parrafo con decenas de miles de saltos de
+# linea eran minutos. Aqui se recorren los hijos, con el mismo resultado.
+_W_P, _W_TBL, _W_R, _W_HYPERLINK = qn("w:p"), qn("w:tbl"), qn("w:r"), qn("w:hyperlink")
+_W_T, _W_BR, _W_TYPE = qn("w:t"), qn("w:br"), qn("w:type")
+_RUN_CHARS = {qn("w:tab"): "\t", qn("w:ptab"): "\t", qn("w:cr"): "\n", qn("w:noBreakHyphen"): "-"}
+
+
+def _run_text(r: Any) -> str:
+    """El texto de un ``w:r``, como ``Run.text`` (un salto de pagina o de columna no cuenta)."""
+    parts: list[str] = []
+    for child in r.iterchildren():
+        tag = child.tag
+        if tag == _W_T:
+            parts.append(child.text or "")
+        elif tag == _W_BR:
+            if child.get(_W_TYPE, "textWrapping") == "textWrapping":
+                parts.append("\n")
+        else:
+            parts.append(_RUN_CHARS.get(tag, ""))
+    return "".join(parts)
+
+
+def _paragraph_text(p: Any) -> str:
+    """El texto de un ``w:p``, como ``Paragraph.text`` (sus tramos y los de sus vinculos)."""
+    parts: list[str] = []
+    for child in p.iterchildren():
+        if child.tag == _W_R:
+            parts.append(_run_text(child))
+        elif child.tag == _W_HYPERLINK:
+            parts.extend(_run_text(r) for r in child.iterchildren(_W_R))
+    return "".join(parts)
+
+
+def _paragraph_items(paragraph: Paragraph) -> Iterator[Run | Hyperlink]:
+    """Los tramos y vinculos de un parrafo, en orden, como ``Paragraph.iter_inner_content``."""
+    for child in paragraph._p.iterchildren():
+        if child.tag == _W_R:
+            yield Run(child, paragraph)
+        elif child.tag == _W_HYPERLINK:
+            yield Hyperlink(child, paragraph)
+
+
+def _body_blocks(doc: Any) -> Iterator[Paragraph | Table]:
+    """Los parrafos y tablas del cuerpo, en orden, como ``Document.iter_inner_content``."""
+    body = doc._body
+    for child in body._element.iterchildren():
+        if child.tag == _W_P:
+            yield Paragraph(child, body)
+        elif child.tag == _W_TBL:
+            yield Table(child, body)
 
 
 class _Docx:
@@ -798,7 +852,7 @@ def _segments(runs: list[Run], info: _Docx) -> str:
     buffer = ""
     for run in runs:
         flags = info.run_flags(run)
-        text = run.text
+        text = _run_text(run._r)
         for n, piece in enumerate(text.split("\n")):
             if n:
                 out.append(_wrap(buffer, current or flags))
@@ -817,7 +871,7 @@ def _segments(runs: list[Run], info: _Docx) -> str:
 def _inline(paragraph: Paragraph, info: _Docx) -> str:
     parts: list[str] = []
     runs: list[Run] = []
-    for item in paragraph.iter_inner_content():
+    for item in _paragraph_items(paragraph):
         if isinstance(item, Run):
             runs.append(item)
             continue
@@ -835,8 +889,9 @@ def _inline(paragraph: Paragraph, info: _Docx) -> str:
             # Lo que cerraria o cambiaria el destino, codificado: una direccion con
             # «)» o «>» no puede colar otro vinculo (javascript:...) detras.
             target = _DEST_CHARS.sub(lambda m: f"%{ord(m.group()):02X}", url)
-            if inner_runs and all(info.run_flags(r)["image"] for r in inner_runs if r.text.strip()):
-                alt = "".join(r.text for r in inner_runs).strip()
+            texts = [_run_text(r._r) for r in inner_runs]
+            if inner_runs and all(info.run_flags(r)["image"] for r, t in zip(inner_runs, texts) if t.strip()):
+                alt = "".join(texts).strip()
                 parts.append(f"![{_escape(alt)}]({target})")
             else:
                 label = _segments(inner_runs, info) or _escape(url)
@@ -871,7 +926,7 @@ def _is_code(paragraph: Paragraph, info: _Docx) -> bool:
     if CODE_BLOCK in names or "HTML Preformatted" in names:
         return True
     # Todo en letra monoespaciada puesta a mano (no con el estilo del codigo dentro del texto, que es `asi`).
-    flags = [info.run_flags(r) for r in paragraph.runs if r.text.strip()]
+    flags = [info.run_flags(r) for r in paragraph.runs if _run_text(r._r).strip()]
     return bool(flags) and all(f["code"] and not f["inline"] for f in flags)
 
 
@@ -880,7 +935,7 @@ def _is_quote(paragraph: Paragraph, info: _Docx) -> bool:
 
 
 def _is_rule(paragraph: Paragraph) -> bool:
-    if paragraph.text.strip():
+    if _paragraph_text(paragraph._p).strip():
         return False
     ppr = paragraph._p.pPr
     borders = ppr.find(qn("w:pBdr")) if ppr is not None else None
@@ -932,7 +987,7 @@ def docx_to_markdown(path: Path) -> str:
     info = _Docx(doc)
     blocks: list[tuple[str, str, int]] = []  # (tipo, texto, lista) de cada bloque
     code: list[str] = []
-    counters: dict[tuple[int, int], int] = {}
+    counters: dict[int, dict[int, int]] = {}  # de cada lista, el numero de cada nivel
     widths: dict[int, int] = {}
 
     def flush_code() -> None:
@@ -940,7 +995,7 @@ def docx_to_markdown(path: Path) -> str:
             blocks.append(("code", _fence(code), 0))
             code.clear()
 
-    for block in doc.iter_inner_content():
+    for block in _body_blocks(doc):
         if isinstance(block, Table):
             flush_code()
             text = _table(block, info)
@@ -949,7 +1004,7 @@ def docx_to_markdown(path: Path) -> str:
             continue
         paragraph = block
         if _is_code(paragraph, info):
-            code.append(paragraph.text.replace("\t", "    "))
+            code.append(_paragraph_text(paragraph._p).replace("\t", "    "))
             continue
         flush_code()
         level = _heading_level(paragraph, info)
@@ -967,13 +1022,14 @@ def docx_to_markdown(path: Path) -> str:
             num_id, ilvl = numbering
             fmt, start = info.formats.get((num_id, ilvl), ("bullet", 1))
             if fmt != "none":
-                for key in [k for k in counters if k[0] == num_id and k[1] > ilvl]:
-                    del counters[key]
+                levels = counters.setdefault(num_id, {})
+                for deeper in [n for n in levels if n > ilvl]:  # nueve niveles como mucho
+                    del levels[deeper]
                 if fmt == "bullet":
                     marker = "-"
                 else:
-                    counters[(num_id, ilvl)] = counters.get((num_id, ilvl), start - 1) + 1
-                    marker = f"{counters[(num_id, ilvl)]}."
+                    levels[ilvl] = levels.get(ilvl, start - 1) + 1
+                    marker = f"{levels[ilvl]}."
                 widths[ilvl] = len(marker) + 1
                 indent = " " * sum(widths.get(n, 2) for n in range(ilvl))
                 body = text.replace("\n", "\n" + indent + " " * (len(marker) + 1))

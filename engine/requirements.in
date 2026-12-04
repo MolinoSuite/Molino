@@ -48,4 +48,5 @@ python-pptx
 # usan, y ONNX Runtime para los modelos pequenos (busqueda, datos personales).
 onnxruntime
 jinja2
-diskcache
+# diskcache, no: solo lo usa la cache en disco de llama-cpp-python, que Molino
+# no usa, y guarda con pickle (ver aiworker._without_disk_cache).

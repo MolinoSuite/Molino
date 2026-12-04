@@ -646,6 +646,23 @@ def detect_watermark(token_ids: list[int], vocab: int) -> float:
     return (hits - expected) / ((n * WATERMARK_GAMMA * (1 - WATERMARK_GAMMA)) ** 0.5)
 
 
+def _without_disk_cache() -> None:
+    """llama-cpp-python importa diskcache para su cache en disco (``LlamaDiskCache``),
+    que Molino no usa. diskcache guarda con pickle: quien pudiera escribir en esa
+    carpeta ejecutaria codigo al leerla (CVE-2025-69872, sin version corregida).
+    Por eso no va en el paquete, y en su lugar se carga esto, que no deja crear
+    ninguna."""
+    import types
+
+    class Cache:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            raise RuntimeError("Molino no usa la cache en disco de llama-cpp-python")
+
+    module = types.ModuleType("diskcache")
+    module.Cache = Cache  # type: ignore[attr-defined]
+    sys.modules["diskcache"] = module
+
+
 def _import_llama_without_nul() -> None:
     """Carga llama-cpp-python aunque no se pueda abrir el dispositivo NUL.
 
@@ -659,6 +676,7 @@ def _import_llama_without_nul() -> None:
     import builtins
     import tempfile
 
+    _without_disk_cache()
     real_open = builtins.open
 
     def open_or_discard(file: Any, *args: Any, **kwargs: Any) -> Any:
@@ -736,6 +754,7 @@ def detect_main(arguments: list[str]) -> int:
         return 2
     root, source = Path(arguments[0]), Path(arguments[1])
     text = source.read_text(encoding="utf-8", errors="replace")[:200_000]
+    _import_llama_without_nul()
     from llama_cpp import Llama
 
     results = {}

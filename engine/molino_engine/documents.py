@@ -115,6 +115,8 @@ class ConversionError(EngineError):
             message = _("El archivo es demasiado grande para abrirlo.")
         elif reason == "slow":
             message = _("El archivo tarda demasiado en convertirse a PDF y se ha detenido.")
+        elif reason == "tables":
+            message = _("El documento tiene demasiadas tablas.")
         else:
             reason, message = "damaged", _("El archivo está dañado o no se puede leer.")
         super().__init__("invalid_file", message)
@@ -377,20 +379,53 @@ CONVERT_TIMEOUT = 5 * 60
 
 def convert(host: Any, work_root: Path, path: Path, kind: str, check_cancel: Callable[[], None]) -> bytes:
     """El documento (ya comprobado con ``check_document``) como PDF, convertido en
-    un proceso aparte (convertworker.py): solo los bytes del PDF que sale.
-
-    Se trabaja en una carpeta ``c…`` del motor con nombres de forma fija, los
-    unicos que el intermediario deja pasar al proceso auxiliar.
-    """
+    un proceso aparte (convertworker.py): solo los bytes del PDF que sale."""
     from . import convertworker
 
     if kind not in convertworker.KINDS:
         raise ValueError(kind)
+    data = _run_worker(host, work_root, path, kind, ".pdf", convertworker.MAX_PDF_BYTES, check_cancel)
+    # Lo que devuelve el proceso auxiliar es un dato de fuera mas: el motor lo
+    # abre luego como cualquier PDF (con sus comprobaciones).
+    if not data.startswith(b"%PDF-"):
+        raise ConversionError("damaged")
+    return data
+
+
+def convert_markdown(host: Any, work_root: Path, path: Path, kind: str, check_cancel: Callable[[], None]) -> bytes:
+    """Un .md (``kind`` «md», en UTF-8) como .docx, o un .docx («docx») como .md,
+    convertido en el mismo proceso aparte (convertworker.py, ``MARKDOWN_JOBS``)."""
+    from . import convertworker
+
+    wanted = convertworker.MARKDOWN_JOBS[kind]
+    # Un documento vacio, en Markdown, es un archivo vacio.
+    return _run_worker(
+        host, work_root, path, kind, wanted, convertworker.MAX_MARKDOWN_BYTES, check_cancel, empty=kind == "docx"
+    )
+
+
+def _run_worker(
+    host: Any,
+    work_root: Path,
+    path: Path,
+    kind: str,
+    wanted: str,
+    limit: int,
+    check_cancel: Callable[[], None],
+    *,
+    empty: bool = False,
+) -> bytes:
+    """Lanza la conversion de ``path`` y devuelve lo que sale (sin comprobar mas).
+
+    Se trabaja en una carpeta ``c…`` del motor con nombres de forma fija, los
+    unicos que el intermediario deja pasar al proceso auxiliar."""
+    from . import convertworker
+
     folder = work_root / f"c{secrets.token_hex(8)}"
     folder.mkdir()
     try:
         token = secrets.token_hex(6)
-        source, dest = folder / f"convert-{token}.{kind}", folder / f"convert-{token}.pdf"
+        source, dest = folder / f"convert-{token}.{kind}", folder / f"convert-{token}{wanted}"
         try:
             os.link(path, source)  # sin copiar, si se puede (la misma carpeta de trabajo)
         except OSError:
@@ -403,15 +438,10 @@ def convert(host: Any, work_root: Path, path: Path, kind: str, check_cancel: Cal
             raise ConversionError(reason or "damaged")
         try:
             size = dest.stat().st_size
-            if not 0 < size <= convertworker.MAX_PDF_BYTES:
+            if size > limit or (size == 0 and not empty):
                 raise ConversionError("damaged" if size == 0 else "big")
-            data = dest.read_bytes()
+            return dest.read_bytes()
         except OSError as exc:
             raise ConversionError("damaged") from exc
     finally:
         shutil.rmtree(folder, ignore_errors=True)
-    # Lo que devuelve el proceso auxiliar es un dato de fuera mas: el motor lo
-    # abre luego como cualquier PDF (con sus comprobaciones).
-    if not data.startswith(b"%PDF-"):
-        raise ConversionError("damaged")
-    return data

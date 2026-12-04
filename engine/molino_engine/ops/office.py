@@ -29,7 +29,6 @@ import re
 import secrets
 import shutil
 import zipfile
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -37,7 +36,7 @@ from xml.parsers.expat import ExpatError
 
 from pydantic import Field, StringConstraints
 
-from .. import docfonts, htmlfix, markdown, office, recovery, x2tformat
+from .. import docfonts, documents, htmlfix, office, recovery, x2tformat
 from ..errors import EngineError, invalid, not_found, unsupported
 from ..i18n import _, language
 from ..models import Params, PathStr
@@ -356,7 +355,7 @@ def office_open(ctx: Ctx, p: OfficeOpenParams) -> Reply:
                 raise EngineError("invalid_file", damaged) from None
             if suffix in (".csv", ".tsv") and office.text_looks_like_other_format(sample, head):
                 raise EngineError("invalid_file", damaged)  # x2t lo leeria como otro formato
-            source = _prepare_text(source, suffix, encoding, sample, ctx.check_cancel)
+            source = _prepare_text(ctx, source, suffix, encoding, sample)
             if suffix in (".csv", ".tsv"):
                 # x2t necesita saber su codificacion y su separador (en .tsv, el tabulador).
                 delimiter = office.CSV_DELIMITERS["\t"] if suffix == ".tsv" else office.csv_delimiter(sample, ";" if language() == "es" else ",")
@@ -393,9 +392,10 @@ def office_open(ctx: Ctx, p: OfficeOpenParams) -> Reply:
     return reply
 
 
-def _prepare_text(source: Path, suffix: str, encoding: int, sample: str, check_cancel: Callable[[], None]) -> Path:
+def _prepare_text(ctx: Ctx, source: Path, suffix: str, encoding: int, sample: str) -> Path:
     """Lo que necesita x2t de un texto: una pagina web limpia (htmlfix.py), o un
     texto o un Markdown ya convertidos a .docx (office.text_to_docx, markdown.py)."""
+    check_cancel = ctx.check_cancel
     if suffix == ".txt":
         # x2t no ve el texto: lo leeria como otro formato si lo pareciera (office.py).
         converted = source.with_name("source.docx")
@@ -418,25 +418,35 @@ def _prepare_text(source: Path, suffix: str, encoding: int, sample: str, check_c
     if suffix in office.MARKDOWN_SUFFIXES:
         if source.stat().st_size > office.MAX_MARKDOWN:
             raise EngineError("io_error", _("El archivo es demasiado grande."), tooLarge=True)
-        text = office.text_of(source.read_bytes(), encoding)
+        # En UTF-8 para el proceso aparte que lo convierte (convertworker.py): markdown-it
+        # no se puede parar a mitad y hay textos que lo tienen minutos trabajando.
+        plain = source.with_name("source-utf8.md")
         converted = source.with_name("source.docx")
         try:
-            markdown.markdown_to_docx(text, converted, check_cancel)
-        except markdown.MarkdownError as error:
-            converted.unlink(missing_ok=True)
-            raise EngineError("invalid_file", str(error)) from None
-        except EngineError:  # cancelado
+            plain.write_bytes(office.text_of(source.read_bytes(), encoding).encode("utf-8"))
+            converted.write_bytes(_markdown_job(ctx, plain, "md"))
+        except BaseException:
             converted.unlink(missing_ok=True)
             raise
-        except (ValueError, KeyError, IndexError, RecursionError) as error:
-            # Un Markdown que no se entiende: solo el tipo del fallo (no su contenido) al registro.
-            converted.unlink(missing_ok=True)
-            log.warning("no se pudo convertir el Markdown (%s)", type(error).__name__)
-            raise EngineError("conversion_failed", _("No se pudo convertir el documento.")) from None
         finally:
             source.unlink(missing_ok=True)
+            plain.unlink(missing_ok=True)
         return converted
     return source
+
+
+def _markdown_job(ctx: Ctx, path: Path, kind: str) -> bytes:
+    """Markdown a .docx (``kind`` «md») o .docx a Markdown («docx»), en el proceso aparte."""
+    try:
+        return documents.convert_markdown(ctx.engine.host, ctx.engine.work_root, path, kind, ctx.check_cancel)
+    except documents.ConversionError as error:
+        if error.reason == "tables":
+            raise EngineError("invalid_file", _("El documento tiene demasiadas tablas.")) from None
+        if error.reason == "slow":
+            raise EngineError("conversion_failed", _("El documento tarda demasiado en convertirse y se ha detenido.")) from None
+        if error.reason == "big":
+            raise EngineError("io_error", _("El archivo es demasiado grande."), tooLarge=True) from None
+        raise EngineError("conversion_failed", _("No se pudo convertir el documento.")) from None
 
 
 class OfficeNewParams(Params):
@@ -696,16 +706,15 @@ def office_save(ctx: Ctx, p: SaveParams) -> dict[str, Any]:
 
 
 def _markdown_out(ctx: Ctx, piece: office.Piece, item: OfficeDoc) -> Path:
-    """El documento en Markdown: x2t lo escribe en .docx y Molino lo pasa a Markdown (markdown.py)."""
+    """El documento en Markdown: x2t lo escribe en .docx y Molino lo pasa a Markdown
+    (markdown.py, en el proceso aparte: lo que lleva el documento viene de fuera)."""
     docx = _export(ctx, piece, item, office.SAVE_FORMATS["word"][".docx"], ".docx", None)
     out = item.folder / f"salida-{secrets.token_hex(6)}.md"
     try:
-        text = markdown.docx_to_markdown(docx)
-        out.write_bytes(text.encode("utf-8"))
-    except (ValueError, KeyError, IndexError, zipfile.BadZipFile, ExpatError) as error:
+        out.write_bytes(_markdown_job(ctx, docx, "docx"))
+    except BaseException:
         out.unlink(missing_ok=True)
-        log.warning("no se pudo escribir el Markdown (%s)", type(error).__name__)
-        raise EngineError("conversion_failed", _("No se pudo convertir el documento.")) from None
+        raise
     finally:
         docx.unlink(missing_ok=True)
     return out

@@ -123,6 +123,12 @@ _OFFICE_X2T = frozenset(
 # lo para el contenedor. Como el motor, por su extension.
 _NEEDS_ISOLATION_OPS = frozenset({"office.open", "office.readOther"})
 _NEEDS_ISOLATION = frozenset({".html", ".htm", ".epub", ".fb2"})
+# Ni los OLE: Word, Excel y PowerPoint 97-2003 y los documentos con contrasena.
+# x2t los lee con sus propios lectores (lo que llevan dentro no se puede
+# comprobar del todo sin descifrarlo o leerlo entero). Por la extension y, al
+# darle el archivo al motor, por como empieza (x2t no hace caso de la extension).
+_OLE_SUFFIXES = frozenset({".doc", ".dot", ".xls", ".ppt"})
+_OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 # La pieza es la carpeta de su version dentro de la de la aplicacion
 # (office\<version>), y el indice de fuentes, office\fonts\<huella>.
 _OFFICE_VERSION = re.compile(r"^[0-9]{1,4}(\.[0-9]{1,4}){1,3}(-[0-9]{1,4})?\Z")
@@ -135,11 +141,31 @@ _WORD_DEST = re.compile(r"^d[0-9a-f]{16}/word-[0-9a-f]{12}\.docx\Z")
 # Igual para la busqueda del papel en las fotos de una digitalizacion (scanworker.py).
 _SCAN_REQUEST = re.compile(r"^(j[0-9a-f]{16})/detect-([0-9a-f]{12})\.json\Z")
 _SCAN_RESULT = re.compile(r"^(j[0-9a-f]{16})/detect-([0-9a-f]{12})\.out\.json\Z")
-# Y para la conversion a PDF de XPS, libros, comics, SVG y texto (convertworker.py).
-_CONVERT_SOURCE = re.compile(r"^(c[0-9a-f]{16})/convert-([0-9a-f]{12})\.(?:xps|epub|fb2|mobi|cbz|svg|txt)\Z")
-_CONVERT_DEST = re.compile(r"^(c[0-9a-f]{16})/convert-([0-9a-f]{12})\.pdf\Z")
-# Las operaciones que abren uno de esos documentos.
-_CONVERT_OPS = frozenset({"doc.open", "doc.merge", "pages.insertFile"})
+# Y para la conversion a PDF de XPS, libros, comics, SVG y texto, y la de
+# Markdown en los dos sentidos (convertworker.py): cada origen, con su destino.
+_CONVERT_SOURCE = re.compile(r"^(c[0-9a-f]{16})/convert-([0-9a-f]{12})\.(xps|epub|fb2|mobi|cbz|svg|txt|md|docx)\Z")
+_CONVERT_DEST = re.compile(r"^(c[0-9a-f]{16})/convert-([0-9a-f]{12})\.(pdf|docx|md)\Z")
+_CONVERT_PAIRS = {"md": "docx", "docx": "md"}  # los demas, a pdf
+# Las operaciones que abren uno de esos documentos, y lo que cada una puede convertir
+# (abrir un Markdown en Documentos, o guardar en Markdown, solo eso).
+_TO_PDF = frozenset({"xps", "epub", "fb2", "mobi", "cbz", "svg", "txt"})
+_CONVERT_OPS = {
+    "doc.open": _TO_PDF,
+    "doc.merge": _TO_PDF,
+    "pages.insertFile": _TO_PDF,
+    "office.open": frozenset({"md"}),
+    "office.save": frozenset({"docx"}),
+}
+
+
+def _needs_isolation_ole() -> EngineError:
+    return EngineError(
+        "unsupported",
+        _(
+            "Sin el aislamiento de seguridad de Molino no se abren documentos de Office 97-2003 (.doc, .xls, .ppt) "
+            "ni documentos con contraseña: el conversor los lee con sus propios lectores y, sin el aislamiento, nada lo limitaría."
+        ),
+    )
 
 
 def _key(raw: str) -> str:
@@ -210,7 +236,7 @@ class Grant:
     net_left: int = 0
     word: bool = False
     scan: bool = False
-    convert: bool = False  # puede pedir la conversion a PDF de un documento (ver _convert)
+    convert: frozenset[str] = frozenset()  # los tipos que puede pedir convertir (ver _convert)
     office: bool = False  # puede pedir que se lance x2t (ver _office_x2t)
     # Lo que esta operacion puede pedir a la IA (ver aibroker.AI_OPS) y cuantas veces lo ha hecho.
     ai_ops: frozenset[str] = frozenset()
@@ -630,7 +656,7 @@ class Broker:
             grant.new_dirs[_key(params["dir"])] = _NEW_IN[method]
         grant.word = method in _WORD_OPS
         grant.scan = method == "scan.add"
-        grant.convert = method in _CONVERT_OPS
+        grant.convert = _CONVERT_OPS.get(method, frozenset())
         grant.office = method in _OFFICE_X2T
         if not self.sandboxed and method in _NEEDS_ISOLATION_OPS:
             raw = params.get("path")
@@ -642,6 +668,8 @@ class Broker:
                         "podrían pedir cosas a internet al abrirlos. Abre los libros con Molino PDF."
                     ),
                 )
+            if isinstance(raw, str) and Path(raw).suffix.lower() in _OLE_SUFFIXES:
+                raise _needs_isolation_ole()
         grant.ai_ops = AI_OPS.get(method, frozenset())
         if method in ("sign.validate", "tramite.check") and params.get("online") is True:
             # Validar firmas en linea (tambien al comprobar para un tramite): solo la revocacion.
@@ -819,6 +847,17 @@ class Broker:
         except OSError as exc:
             handle.close()
             raise io_error(_("No se pudo leer el archivo.")) from exc
+        if not self.sandboxed and grant.method in _NEEDS_ISOLATION_OPS:
+            # Lo que le llega al motor (y luego a x2t) no puede ser un OLE, se llame como se llame.
+            try:
+                head = handle.read(len(_OLE_MAGIC))
+                handle.seek(0)
+            except OSError as exc:
+                handle.close()
+                raise io_error(_("No se pudo leer el archivo.")) from exc
+            if head == _OLE_MAGIC:
+                handle.close()
+                raise _needs_isolation_ole()
         token = secrets.token_hex(8)
         grant.readers[token] = (handle, limit, [0])
         with self._lock:
@@ -1122,14 +1161,22 @@ class Broker:
 
 
     def _convert(self, grant: Grant, params: dict[str, Any], payload: bytes) -> tuple[dict[str, Any], bytes]:
-        """Convierte a PDF un XPS, libro, comic, SVG o texto, en otro proceso aislado (como ``_scan``)."""
+        """Convierte a PDF un XPS, libro, comic, SVG o texto, o un Markdown (en los dos
+        sentidos), en otro proceso aislado (como ``_scan``)."""
         from . import convertworker
         from .documents import CONVERT_TIMEOUT
 
         source, dest = _text(params, "source", 200), _text(params, "dest", 200)
         given, wanted = _CONVERT_SOURCE.match(source), _CONVERT_DEST.match(dest)
         # El origen y el destino, con nombres de forma fija y de la misma conversion.
-        if not grant.convert or given is None or wanted is None or given.groups() != wanted.groups() or payload:
+        if (
+            given is None
+            or wanted is None
+            or given[3] not in grant.convert
+            or given.groups()[:2] != wanted.groups()[:2]
+            or wanted[3] != _CONVERT_PAIRS.get(given[3], "pdf")
+            or payload
+        ):
             raise denied(_("Operación no permitida."))
         assert self._worker_root is not None
         self._reserve(grant)

@@ -1,4 +1,5 @@
-"""Conversion a PDF de XPS, libros electronicos, comics, SVG y texto, en un proceso aparte.
+"""Conversion a PDF de XPS, libros electronicos, comics, SVG y texto, en un proceso
+aparte; y la de Markdown, en los dos sentidos (ver ``MARKDOWN_JOBS``).
 
 Se lanza como ``python -m molino_engine --convert-worker <origen.tipo> <destino.pdf>``
 (o el ejecutable empaquetado con los mismos argumentos). Con el motor aislado lo
@@ -26,11 +27,17 @@ EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_FAILED = 4  # danado o no se puede leer
 # Los demas motivos (documents.REASONS): el motor cuenta cada uno con su mensaje.
-EXIT_FOR_REASON = {"pages": 5, "password": 6, "empty": 7, "big": 8}
+EXIT_FOR_REASON = {"pages": 5, "password": 6, "empty": 7, "big": 8, "tables": 10}
 EXIT_TIMEOUT = 9  # lo devuelve quien lo lanza, al matarlo por tardar demasiado
 
 KINDS = ("xps", "epub", "fb2", "mobi", "cbz", "svg", "txt")
+# Y Markdown (markdown.py), en los dos sentidos: un .md (en UTF-8) a .docx al
+# abrirlo en Documentos, y el .docx que escribe x2t a .md al guardarlo. Tambien
+# aparte: markdown-it no se puede parar a mitad y hay textos que lo tienen
+# minutos trabajando.
+MARKDOWN_JOBS = {"md": ".docx", "docx": ".md"}
 MAX_PDF_BYTES = 1024**3
+MAX_MARKDOWN_BYTES = 256 * 1024**2
 
 
 def main(argv: list[str]) -> int:
@@ -42,7 +49,8 @@ def main(argv: list[str]) -> int:
     if not (os.path.isabs(source) and os.path.isabs(dest)):
         return EXIT_USAGE
     kind = Path(source).suffix.lower().lstrip(".")
-    if kind not in KINDS or not dest.lower().endswith(".pdf") or not os.path.isfile(source) or os.path.exists(dest):
+    wanted = MARKDOWN_JOBS.get(kind, ".pdf" if kind in KINDS else None)
+    if wanted is None or not dest.lower().endswith(wanted) or not os.path.isfile(source) or os.path.exists(dest):
         return EXIT_USAGE
 
     # Nada de lo que escriban las bibliotecas debe salir de aqui: sus mensajes
@@ -51,6 +59,9 @@ def main(argv: list[str]) -> int:
 
     sys.stdout = sys.stderr = text_sink()
     logging.disable(logging.CRITICAL)
+
+    if kind in MARKDOWN_JOBS:
+        return _markdown(Path(source), Path(dest), kind)
 
     import pymupdf
 
@@ -73,6 +84,32 @@ def main(argv: list[str]) -> int:
         return EXIT_FAILED
     if len(data) > MAX_PDF_BYTES:
         return EXIT_FOR_REASON["big"]
+    return _write(dest, data)
+
+
+def _markdown(source: Path, dest: Path, kind: str) -> int:
+    """Un .md (UTF-8) a .docx, o un .docx a .md (markdown.py)."""
+    import io
+
+    from . import markdown
+
+    try:
+        if kind == "md":
+            out = io.BytesIO()
+            markdown.markdown_to_docx(source.read_bytes().decode("utf-8"), out)
+            data = out.getvalue()
+        else:
+            data = markdown.docx_to_markdown(source).encode("utf-8")
+    except markdown.MarkdownError:
+        return EXIT_FOR_REASON["tables"]
+    except Exception:  # noqa: BLE001 - cualquier otro fallo (tambien la falta de memoria o de pila)
+        return EXIT_FAILED
+    if len(data) > MAX_MARKDOWN_BYTES:
+        return EXIT_FOR_REASON["big"]
+    return _write(str(dest), data)
+
+
+def _write(dest: str, data: bytes) -> int:
     try:
         # Modo exclusivo: nunca se escribe sobre algo que ya estuviera ahi.
         with open(dest, "xb") as fh:

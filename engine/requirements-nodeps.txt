@@ -31,8 +31,8 @@ tokenizers==0.23.2 \
     --hash=sha256:f486f402f6f9abee5bb032553736813af0c710a86b2e0ca592634c55cea1f835
 
 # llama-cpp-python (IA), de las que publica su autor en GitHub. Sus
-# dependencias (numpy, typing-extensions, diskcache, jinja2) estan en
-# requirements.in. En Windows x64, la version con Vulkan (la grafica); en Linux
+# dependencias (numpy, typing-extensions, jinja2) estan en requirements.in
+# (diskcache, no: ver aiworker._without_disk_cache). En Windows x64, la version con Vulkan (la grafica); en Linux
 # x64 y ARM64, la de solo el procesador (el aislamiento de Linux no le da la
 # grafica). La misma version en los tres.
 llama-cpp-python @ https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.36-vulkan/llama_cpp_python-0.3.36-py3-none-win_amd64.whl ; sys_platform == "win32" \
