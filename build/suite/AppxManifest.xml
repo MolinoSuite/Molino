@@ -70,8 +70,9 @@
             </uap:SupportedFileTypes>
           </uap:FileTypeAssociation>
         </uap:Extension>
-        <!-- Lo que Molino PDF convierte a PDF al abrirlo (src/main/formats.ts). Los .epub y .fb2 también los
-             abre Documentos: con «Abrir con», el usuario elige. DjVu solo aquí: lo convierte el conversor de Documentos. -->
+        <!-- Lo que Molino PDF convierte a PDF al abrirlo (src/main/formats.ts). Cada extension, en una sola app del
+             paquete (makeappx no admite repetirlas): los .epub y .fb2 van aqui, para leerlos, y Documentos los abre
+             desde su dialogo de abrir. DjVu solo aqui: lo convierte el conversor de Documentos. -->
         <uap:Extension Category="windows.fileTypeAssociation">
           <uap:FileTypeAssociation Name="xps">
             <uap:DisplayName>ms-resource:XpsFileType</uap:DisplayName>
@@ -148,8 +149,6 @@
               <uap:FileType>.markdown</uap:FileType>
               <uap:FileType>.html</uap:FileType>
               <uap:FileType>.htm</uap:FileType>
-              <uap:FileType>.epub</uap:FileType>
-              <uap:FileType>.fb2</uap:FileType>
               <uap:FileType>.pages</uap:FileType>
             </uap:SupportedFileTypes>
           </uap:FileTypeAssociation>
