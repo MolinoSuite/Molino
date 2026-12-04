@@ -11,7 +11,7 @@ Todo se hace en tu equipo, con el mismo motor que usan las apps. Nada se sube a 
 - El comando llega con Molino PDF y con Molino Suite de la Microsoft Store. Abre **PowerShell** o **Símbolo del sistema** y escribe `molino ayuda`.
 - Si Windows no encuentra `molino`, comprueba que está activado en *Configuración → Aplicaciones → Configuración avanzada de aplicaciones → Alias de ejecución de aplicaciones*.
 - Las órdenes se escriben en español o en inglés: `molino unir` es lo mismo que `molino merge`. Lo mismo pasa con las opciones (`--paginas` y `--pages`).
-- Convertir e imprimir documentos de Word, Excel, PowerPoint y OpenDocument necesita **Molino Suite**. Todo lo demás funciona también con Molino PDF.
+- Convertir e imprimir documentos, hojas de cálculo y presentaciones (de Word, Excel, PowerPoint, OpenDocument y los demás de la lista de abajo), los DjVu y los PDF a `.odt` necesita **Molino Suite**. Todo lo demás funciona también con Molino PDF.
 - Si un nombre de archivo lleva espacios, ponlo entre comillas: `"Mi informe.pdf"`.
 
 ## Opciones comunes
@@ -33,16 +33,23 @@ molino convertir carta.docx carta.pdf
 molino convertir cuentas.xlsx cuentas.pdf
 molino convertir charla.pptx charla.pdf
 molino convertir carta.docx carta.odt
+molino convertir notas.md notas.docx
 molino convertir cuentas.xlsx cuentas.csv
 molino convertir informe.pdf informe.docx
+molino convertir informe.pdf tablas.xlsx
 molino convertir informe.pdf informe.txt
 molino convertir informe.pdf pagina.png        (una imagen por página: pagina-1.png, pagina-2.png…)
+molino convertir libro.epub libro.pdf
 molino convertir foto1.jpg foto2.jpg -o fotos.pdf
 ```
 
-- **Documentos de oficina** (`.docx`, `.doc`, `.odt`, `.rtf`, `.xlsx`, `.xls`, `.ods`, `.csv`, `.pptx`, `.ppt`, `.odp`): se convierten a PDF o a otro formato del mismo tipo. Los documentos, a `.docx`, `.odt`, `.rtf`, `.txt`, `.html` o `.epub`; las hojas de cálculo, a `.xlsx`, `.ods` o `.csv`; las presentaciones, a `.pptx`, `.odp` o `.ppsx`.
-- **PDF**: se convierte a Word (`.docx`), a texto (`.txt`) o a imágenes (`.png`, `.jpg`). Con imágenes, `--ppp 300` fija la resolución.
-- **Imágenes**: se juntan en un PDF.
+- **Documentos de oficina**: se convierten a PDF o a otro formato del mismo tipo.
+  - Documentos (`.docx`, `.doc`, `.odt`, `.rtf`, `.docm`, las plantillas `.dotx`, `.dotm` y `.ott`, `.fodt`, texto `.txt`, Markdown `.md`, páginas web `.html`, libros `.epub` y `.fb2`, y Pages `.pages`): a `.docx`, `.docm`, `.odt`, `.rtf`, `.txt`, `.md`, `.html`, `.epub` o una plantilla (`.dotx`, `.dotm`, `.ott`).
+  - Hojas de cálculo (`.xlsx`, `.xls`, `.ods`, `.csv`, `.tsv`, `.xlsm`, `.xlsb`, las plantillas `.xltx`, `.xltm` y `.ots`, `.fods` y Numbers `.numbers`): a `.xlsx`, `.xls`, `.xlsm`, `.xlsb`, `.ods`, `.csv`, `.tsv` o una plantilla (`.xltx`, `.xltm`, `.ots`).
+  - Presentaciones (`.pptx`, `.ppt`, `.odp`, `.pptm`, `.ppsx`, `.ppsm`, las plantillas `.potx`, `.potm` y `.otp`, `.fodp` y Keynote `.key`, en parte): a `.pptx`, `.pptm`, `.ppsx`, `.ppsm`, `.odp` o una plantilla (`.potx`, `.potm`, `.otp`).
+- **PDF**: se convierte a Word (`.docx`), Excel (`.xlsx`, sus tablas), PowerPoint (`.pptx`, una diapositiva por página), página web (`.html`), Markdown (`.md`), texto (`.txt`), TIFF de varias páginas (`.tif`) o imágenes sueltas (`.png`, `.jpg`, `.svg`); con Molino Suite, también a OpenDocument (`.odt`). Con imágenes, PowerPoint y TIFF, `--ppp 300` fija la resolución. `--paginas` elige las páginas (salvo a Word y a `.odt`).
+- **Otros documentos**: XPS (`.xps`, `.oxps`), libros (`.epub`, `.fb2`, `.mobi`), cómics (`.cbz`), `.svg` y texto (`.txt`) se convierten a PDF y a todo lo que sale de un PDF; los DjVu (`.djvu`), con Molino Suite.
+- **Imágenes** (también AVIF y JPEG 2000): se juntan en un PDF.
 
 ## Trabajar con PDF
 
