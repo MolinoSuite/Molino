@@ -13,23 +13,110 @@
  * Sin importaciones: también lo usa scripts/make-linux.mjs (Node lee TypeScript).
  */
 
-/** Los tipos de archivo de cada app (los mismos que en sus .desktop). */
+/**
+ * Los tipos de archivo que abre cada app: los de sus .desktop (build/linux/apps y
+ * appimage.ts). Son los de src/main/formats.ts y officeapps.ts (OPENS): este
+ * archivo no importa nada, así que van repetidos aquí.
+ */
 export const MIME_TYPES = {
-  pdf: ['application/pdf'],
+  // PDF y lo que Molino PDF convierte a PDF al abrirlo: XPS, libros electrónicos y cómics.
+  pdf: [
+    'application/pdf',
+    'application/oxps',
+    'application/vnd.ms-xpsdocument',
+    'application/epub+zip',
+    'application/x-fictionbook+xml',
+    'application/x-mobipocket-ebook',
+    'application/vnd.comicbook+zip',
+    'application/x-cbz'
+  ],
   word: [
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     'application/msword',
     'application/vnd.oasis.opendocument.text',
     'application/rtf',
-    'text/rtf'
+    'text/rtf',
+    'application/vnd.ms-word.document.macroEnabled.12',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.template',
+    'application/vnd.ms-word.template.macroEnabled.12',
+    'application/vnd.oasis.opendocument.text-template',
+    'application/vnd.oasis.opendocument.text-flat-xml',
+    'text/plain',
+    'text/markdown',
+    'text/html',
+    'application/epub+zip',
+    'application/x-fictionbook+xml',
+    'application/vnd.apple.pages',
+    'application/x-iwork-pages-sffpages'
   ],
-  cell: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel', 'application/vnd.oasis.opendocument.spreadsheet', 'text/csv'],
-  slide: ['application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/vnd.ms-powerpoint', 'application/vnd.oasis.opendocument.presentation']
+  cell: [
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/vnd.ms-excel',
+    'application/vnd.oasis.opendocument.spreadsheet',
+    'text/csv',
+    'application/vnd.ms-excel.sheet.macroEnabled.12',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.template',
+    'application/vnd.ms-excel.template.macroEnabled.12',
+    'application/vnd.ms-excel.sheet.binary.macroEnabled.12',
+    'application/vnd.oasis.opendocument.spreadsheet-template',
+    'application/vnd.oasis.opendocument.spreadsheet-flat-xml',
+    'text/tab-separated-values',
+    'application/vnd.apple.numbers',
+    'application/x-iwork-numbers-sffnumbers'
+  ],
+  slide: [
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'application/vnd.ms-powerpoint',
+    'application/vnd.oasis.opendocument.presentation',
+    'application/vnd.ms-powerpoint.presentation.macroEnabled.12',
+    'application/vnd.openxmlformats-officedocument.presentationml.slideshow',
+    'application/vnd.ms-powerpoint.slideshow.macroEnabled.12',
+    'application/vnd.openxmlformats-officedocument.presentationml.template',
+    'application/vnd.ms-powerpoint.template.macroEnabled.12',
+    'application/vnd.oasis.opendocument.presentation-template',
+    'application/vnd.oasis.opendocument.presentation-flat-xml',
+    'application/vnd.apple.keynote',
+    'application/x-iwork-keynote-sffkey'
+  ]
 }
 
-const IMAGE_MIME = ['image/png', 'image/jpeg', 'image/tiff', 'image/bmp', 'image/gif', 'image/webp']
-const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'gif', 'webp']
-const OFFICE_EXT = ['docx', 'doc', 'odt', 'rtf', 'xlsx', 'xls', 'ods', 'csv', 'pptx', 'ppt', 'odp']
+/** DjVu: lo abre Molino PDF de Molino Suite (lo convierte el conversor de Documentos). */
+export const DJVU_MIME = ['image/vnd.djvu', 'image/x-djvu']
+
+/**
+ * Lo que no se elige como predeterminado al pulsar «Usar como predeterminada»
+ * (linuxDesktop.ts): el texto y las páginas web son de otros programas, y los
+ * libros electrónicos los abre también Molino PDF. Siguen en «Abrir con».
+ */
+const NOT_DEFAULT = new Set(['text/plain', 'text/markdown', 'text/html', 'text/tab-separated-values', 'application/epub+zip', 'application/x-fictionbook+xml'])
+
+/** Los tipos de los que cada app se hace la predeterminada: Molino PDF, solo los PDF. */
+export const DEFAULT_MIME_TYPES = {
+  pdf: ['application/pdf'],
+  word: MIME_TYPES.word.filter((type) => !NOT_DEFAULT.has(type)),
+  cell: MIME_TYPES.cell.filter((type) => !NOT_DEFAULT.has(type)),
+  slide: MIME_TYPES.slide.filter((type) => !NOT_DEFAULT.has(type))
+}
+
+/** El menú del botón derecho, como el de Windows (shell/molino-shell.cpp). */
+const IMAGE_MIME = ['image/png', 'image/jpeg', 'image/tiff', 'image/bmp', 'image/gif', 'image/webp', 'image/avif', 'image/jp2']
+const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'gif', 'webp', 'avif', 'jp2']
+/** Lo que el motor de los PDF convierte por sí mismo (como una imagen): XPS, libros, cómics y dibujos SVG. */
+const DOCUMENT_MIME = [...MIME_TYPES.pdf.filter((type) => type !== 'application/pdf'), 'image/svg+xml']
+const DOCUMENT_EXT = ['xps', 'oxps', 'epub', 'fb2', 'mobi', 'cbz', 'svg']
+/**
+ * Lo que convierten Documentos, Hojas y Presentaciones (y el DjVu): solo con
+ * Molino Suite. Sin el texto, el Markdown, las páginas web ni .key (formats.ts,
+ * NOT_IN_MENUS): el menú saldría en cada archivo de texto o de clave del equipo.
+ */
+const NOT_IN_MENUS_MIME = new Set(['text/plain', 'text/markdown', 'text/html', 'application/vnd.apple.keynote', 'application/x-iwork-keynote-sffkey'])
+const OFFICE_MIME = [...MIME_TYPES.word, ...MIME_TYPES.cell, ...MIME_TYPES.slide, ...DJVU_MIME].filter((type) => !NOT_IN_MENUS_MIME.has(type))
+const OFFICE_EXT = [
+  'docx', 'doc', 'odt', 'rtf', 'docm', 'dotx', 'dotm', 'ott', 'fodt', 'pages',
+  'xlsx', 'xls', 'ods', 'csv', 'xlsm', 'xltx', 'xltm', 'xlsb', 'ots', 'fods', 'tsv', 'numbers',
+  'pptx', 'ppt', 'odp', 'pptm', 'ppsx', 'ppsm', 'potx', 'potm', 'otp', 'fodp',
+  'djvu', 'djv'
+]
 
 type Count = 'any' | 'many' | 'one'
 
@@ -38,7 +125,7 @@ interface Command {
   arg: string
   es: string
   en: string
-  /** Para qué archivos: imágenes y de oficina ('convert'), todos ('all') o PDF ('pdf'). */
+  /** Para qué archivos: imágenes, documentos y de oficina ('convert'), todos ('all') o PDF ('pdf'). */
   takes: 'convert' | 'all' | 'pdf'
   count: Count
 }
@@ -79,9 +166,10 @@ function shellQuote(path: string): string {
 }
 
 function mimes(takes: Command['takes'], office: boolean): string[] {
-  const all = [...IMAGE_MIME, ...(office ? [...MIME_TYPES.word, ...MIME_TYPES.cell, ...MIME_TYPES.slide] : [])]
-  if (takes === 'pdf') return MIME_TYPES.pdf
-  return takes === 'all' ? [...MIME_TYPES.pdf, ...all] : all
+  const all = [...IMAGE_MIME, ...DOCUMENT_MIME, ...(office ? OFFICE_MIME : [])]
+  if (takes === 'pdf') return ['application/pdf']
+  // Sin repetir (los libros electrónicos están en las dos listas).
+  return [...new Set(takes === 'all' ? ['application/pdf', ...all] : all)]
 }
 
 /** Dolphin: un archivo por cada grupo de órdenes que comparten tipos y número de archivos; todos en el submenú «Molino PDF». */
@@ -184,7 +272,7 @@ except ValueError:
 from gi.repository import GObject, Nautilus  # noqa: E402
 
 COMMAND = ${py(command)}
-IMAGES = ${py(IMAGE_EXT.map((e) => `.${e}`))}
+IMAGES = ${py([...IMAGE_EXT, ...DOCUMENT_EXT].map((e) => `.${e}`))}
 OFFICE = ${py(office ? OFFICE_EXT.map((e) => `.${e}`) : [])}
 # Molino PDF suelto no repite el menú si también está el de Molino Suite.
 SKIP_IF = ${py(skipIf)}

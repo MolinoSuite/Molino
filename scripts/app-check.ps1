@@ -171,8 +171,13 @@ function Test-ExplorerMenu([string] $folder, [string] $log) {
     $pdf = Join-Path $folder 'check.pdf'
     $txt = Join-Path $folder 'menu.txt'
     Set-Content -Path $txt -Value 'not for Molino' -Encoding ascii
+    # An e-book: Molino PDF converts it by itself (src/main/formats.ts); the menu only looks at the extension.
+    $epub = Join-Path $folder 'menu.epub'
+    Set-Content -Path $epub -Value 'only the extension counts' -Encoding ascii
     $cases = @(
         @{ files = @($png); count = 1 },
+        @{ files = @($epub); count = 1 },
+        @{ files = @($png, $epub); count = 2 },
         @{ files = @($pdf); count = 4 },
         @{ files = @($png, $pdf); count = 1 },
         @{ files = @($txt); count = 0 },

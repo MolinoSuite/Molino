@@ -319,6 +319,28 @@ CATALOG: dict[str, str] = {
     "Extrayendo el texto de la página {page} de {total}": "Extracting text from page {page} of {total}",
     "===== Página {page} =====": "===== Page {page} =====",
     "No se pudo escribir el archivo de texto.": "Couldn’t write the text file.",
+    "No se pudo exportar la página {page}.": "Couldn’t export page {page}.",
+    "La página {page} es demasiado compleja para exportarla como SVG.": "Page {page} is too complex to export as SVG.",
+    "Tabla {n} (pág. {page})": "Table {n} (p. {page})",
+    "Página": "Page",
+    "Buscando tablas en la página {page} de {total}": "Looking for tables on page {page} of {total}",
+    "El documento es demasiado grande para exportarlo a PowerPoint. Prueba con menos páginas o menos resolución.": (
+        "The document is too large to export to PowerPoint. Try fewer pages or a lower resolution."
+    ),
+    "Analizando el documento…": "Analyzing the document…",
+    "Para exportar a OpenDocument hace falta Molino Suite.": "Exporting to OpenDocument requires Molino Suite.",
+    # ------------------------------------- abrir otros documentos como PDF
+    "El archivo está dañado o no es del tipo que indica su nombre.": "The file is damaged or isn’t the type its name says.",
+    "El archivo está protegido con contraseña y no se puede abrir.": "The file is password-protected and can’t be opened.",
+    "El archivo es demasiado grande para abrirlo.": "The file is too large to open.",
+    "El archivo está dañado o no se puede leer.": "The file is damaged or can’t be read.",
+    "El archivo no tiene ninguna página.": "The file has no pages.",
+    "El archivo tarda demasiado en convertirse a PDF y se ha detenido.": "The file was taking too long to convert to PDF and was stopped.",
+    "Sin el aislamiento de seguridad de Molino, Documentos no abre páginas web ni libros electrónicos: podrían pedir cosas a internet al abrirlos. Abre los libros con Molino PDF.": "Without Molino’s security isolation, Docs doesn’t open web pages or e-books: they could fetch things from the internet when opened. Open e-books with Molino PDF.",
+    "El archivo tiene demasiadas páginas para abrirlo (más de {limit}).": "The file has too many pages to open (more than {limit}).",
+    "Convirtiendo el documento a PDF…": "Converting the document to PDF…",
+    "Para abrir archivos DjVu hace falta Molino Suite.": "Opening DjVu files requires Molino Suite.",
+    "Abre primero el archivo DjVu en Molino PDF y añádelo después.": "Open the DjVu file in Molino PDF first, then add it.",
     # --------------------------------------------------------------- OCR
     "Faltan los datos de idioma del OCR. Vuelve a instalar la aplicación para recuperarlos.": (
         "The OCR language data is missing. Reinstall the app to restore it."
@@ -780,6 +802,8 @@ CATALOG: dict[str, str] = {
     "Las fuentes del equipo aún no están preparadas. Inténtalo dentro de un momento.": "This computer’s fonts aren’t ready yet. Try again in a moment.",
     "Este documento está protegido con contraseña.": "This document is password-protected.",
     "No se pudo convertir el documento.": "Couldn’t convert the document.",
+    "El documento tiene demasiadas tablas.": "The document has too many tables.",
+    "imagen": "image",
     "La conversión tarda demasiado y se ha detenido.": "The conversion is taking too long and was stopped.",
     "Abriendo el documento…": "Opening the document…",
     "La copia no es válida.": "The copy isn’t valid.",

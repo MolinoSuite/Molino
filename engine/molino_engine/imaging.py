@@ -22,7 +22,8 @@ LETTER = (612.0, 792.0)
 A3 = (841.890, 1190.551)
 
 # Lista blanca de formatos de imagen aceptados (por contenido, no por extension).
-_FORMATS = {"PNG", "JPEG", "BMP", "GIF", "TIFF", "WEBP", "MPO"}
+# AVIF y JPEG 2000 los lee Pillow con sus propias bibliotecas (libavif y OpenJPEG).
+_FORMATS = {"PNG", "JPEG", "BMP", "GIF", "TIFF", "WEBP", "MPO", "AVIF", "JPEG2000"}
 
 # Limite de pixeles: una imagen pequena en disco puede descomprimirse a varios
 # gigas ("bomba de descompresion"). Pillow lanza un error al superar el doble.

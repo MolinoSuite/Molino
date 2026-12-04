@@ -331,6 +331,41 @@ class DirectHost:
                 except subprocess.TimeoutExpired:
                     log.warning("el proceso de busqueda del papel no ha terminado tras matarlo")
 
+    def convert_document(self, work_root: Path, source: Path, dest: Path, check_cancel: Callable[[], None]) -> int:
+        """Convierte a PDF un XPS, libro, comic, SVG o texto (ver ``convertworker.py``), en un proceso aparte."""
+        from . import convertworker
+        from .documents import CONVERT_TIMEOUT
+
+        command, folder = helper_command("--convert-worker")
+        try:
+            # Como las demas: sin interprete de ordenes, con la lista de
+            # argumentos cerrada y sin entrada (A05:2025).
+            process = subprocess.Popen(  # noqa: S603
+                [*command, str(source), str(dest)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                cwd=folder, shell=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except OSError as exc:
+            log.warning("no se pudo lanzar la conversion a PDF: %s", type(exc).__name__)
+            return convertworker.EXIT_FAILED
+        try:
+            deadline = time.monotonic() + CONVERT_TIMEOUT
+            while True:
+                try:
+                    return process.wait(timeout=0.25)
+                except subprocess.TimeoutExpired:
+                    check_cancel()  # al cancelar se mata el proceso en el ``finally``
+                    if time.monotonic() > deadline:
+                        log.warning("la conversion a PDF ha superado el tiempo maximo")
+                        return convertworker.EXIT_TIMEOUT
+        finally:
+            if process.poll() is None:
+                process.kill()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    log.warning("el proceso de conversion a PDF no ha terminado tras matarlo")
+
     def ai(self, op: str, params: dict[str, Any], payload: bytes = b"") -> tuple[dict[str, Any], bytes]:
         """Sin intermediario no hay IA (el modo directo es para diagnostico y pruebas)."""
         from .aibroker import unavailable
@@ -363,7 +398,7 @@ def claim_name(folder: Path, stem: str, suffix: str) -> Path:
     de la carpeta elegida (A01:2025, manipulacion de rutas).
     """
     clean = paths.safe_filename(stem, _("documento"))[:150].rstrip(" .") or _("documento")
-    if suffix not in (".pdf", ".png", ".jpg", ".txt", ".docx"):
+    if suffix not in (".pdf", ".png", ".jpg", ".svg", ".txt", ".docx"):
         raise invalid(_("Extensión de archivo no permitida."))
     for attempt in range(1, MAX_NEW_NAMES + 1):
         candidate = folder / (f"{clean}{suffix}" if attempt == 1 else f"{clean} ({attempt}){suffix}")
@@ -579,6 +614,16 @@ class BrokeredHost:
             "result": result.relative_to(work_root).as_posix(),
         }
         reply, _ = self._call("scan.detect", params, b"")
+        code = reply.get("code")
+        return code if isinstance(code, int) and not isinstance(code, bool) else 4
+
+    def convert_document(self, work_root: Path, source: Path, dest: Path, check_cancel: Callable[[], None]) -> int:
+        # Igual que convert_to_word: lo lanza el intermediario.
+        params = {
+            "source": source.relative_to(work_root).as_posix(),
+            "dest": dest.relative_to(work_root).as_posix(),
+        }
+        reply, _ = self._call("doc.convert", params, b"")
         code = reply.get("code")
         return code if isinstance(code, int) and not isinstance(code, bool) else 4
 

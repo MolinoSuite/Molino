@@ -82,7 +82,7 @@ _PERMISSION = N_(
 
 # Que puede leer o escribir el motor en cada operacion, segun sus parametros.
 # Solo estas operaciones tocan archivos del usuario; para el resto, nada.
-_READ_ONE = {"doc.open": "path", "pages.insertFile": "path"}
+_READ_ONE = {"doc.open": "path", "doc.openDjvu": "path", "pages.insertFile": "path"}
 _READ_MANY = {"doc.merge": "paths", "doc.fromImages": "paths", "scan.add": "paths"}
 _WRITE = {
     "doc.save": (".pdf",),
@@ -90,8 +90,17 @@ _WRITE = {
     "tools.optimize": (".pdf",),
     "tools.exportText": (".txt",),
     "tools.exportWord": (".docx",),
+    "tools.exportExcel": (".xlsx",),
+    "tools.exportPowerPoint": (".pptx",),
+    "tools.exportHtml": (".html",),
+    "tools.exportMarkdown": (".md",),
+    "tools.exportTiff": (".tif", ".tiff"),
+    "tools.exportOdt": (".odt",),
 }
-_NEW_IN = {"pages.split": (".pdf",), "tools.exportImages": (".png", ".jpg")}
+_NEW_IN = {"pages.split": (".pdf",), "tools.exportImages": (".png", ".jpg", ".svg")}
+# Las que convierten con pdf2docx en un proceso aparte (wordworker.py): a ODT,
+# primero a Word y despues x2t.
+_WORD_OPS = frozenset({"tools.exportWord", "tools.exportOdt"})
 # Documentos, Hojas y Presentaciones (office.py): que operaciones abren o
 # guardan, y cuales pueden pedir que se lance x2t.
 _READ_ONE["office.open"] = "path"
@@ -102,21 +111,35 @@ _WRITE["office.saveCopy"] = (".docx", ".pdf")
 _NEW_IN["office.saveCopy"] = (".docx", ".pdf")
 # Comparar o combinar con un documento que no esta abierto: solo se lee.
 _READ_ONE["office.readOther"] = "path"
+# Y en Molino PDF: abrir un DjVu (lo pasa a PDF x2t; doc.open, no) y exportar a ODT (de Word a ODT).
 _OFFICE_X2T = frozenset(
-    {"office.open", "office.new", "office.save", "office.exportPdf", "office.fonts", "office.recover", "office.saveCopy", "office.readOther"}
+    {
+        "office.open", "office.new", "office.save", "office.exportPdf", "office.fonts", "office.recover", "office.saveCopy", "office.readOther",
+        "doc.openDjvu", "tools.exportOdt",
+    }
 )
+# Sin el aislamiento (el motor sin AppContainer), x2t no abre paginas web ni
+# libros: lo que podrian pedir al leerlos (imagenes de la red o del equipo) ya no
+# lo para el contenedor. Como el motor, por su extension.
+_NEEDS_ISOLATION_OPS = frozenset({"office.open", "office.readOther"})
+_NEEDS_ISOLATION = frozenset({".html", ".htm", ".epub", ".fb2"})
 # La pieza es la carpeta de su version dentro de la de la aplicacion
 # (office\<version>), y el indice de fuentes, office\fonts\<huella>.
-_OFFICE_VERSION = re.compile(r"^[0-9]{1,4}(\.[0-9]{1,4}){1,3}(-[0-9]{1,4})?$")
-_OFFICE_FONTS = re.compile(r"^[0-9a-f]{16}$")
-_THUMBPRINT = re.compile(r"^[0-9A-Fa-f]{40}$")
+_OFFICE_VERSION = re.compile(r"^[0-9]{1,4}(\.[0-9]{1,4}){1,3}(-[0-9]{1,4})?\Z")
+_OFFICE_FONTS = re.compile(r"^[0-9a-f]{16}\Z")
+_THUMBPRINT = re.compile(r"^[0-9A-Fa-f]{40}\Z")
 # Rutas de la conversion a Word dentro de la carpeta del motor: las genera el
 # motor con nombres de forma fija, y solo esas se aceptan.
-_WORD_SOURCE = re.compile(r"^d[0-9a-f]{16}/word-[0-9a-f]{12}\.pdf$")
-_WORD_DEST = re.compile(r"^d[0-9a-f]{16}/word-[0-9a-f]{12}\.docx$")
+_WORD_SOURCE = re.compile(r"^d[0-9a-f]{16}/word-[0-9a-f]{12}\.pdf\Z")
+_WORD_DEST = re.compile(r"^d[0-9a-f]{16}/word-[0-9a-f]{12}\.docx\Z")
 # Igual para la busqueda del papel en las fotos de una digitalizacion (scanworker.py).
-_SCAN_REQUEST = re.compile(r"^(j[0-9a-f]{16})/detect-([0-9a-f]{12})\.json$")
-_SCAN_RESULT = re.compile(r"^(j[0-9a-f]{16})/detect-([0-9a-f]{12})\.out\.json$")
+_SCAN_REQUEST = re.compile(r"^(j[0-9a-f]{16})/detect-([0-9a-f]{12})\.json\Z")
+_SCAN_RESULT = re.compile(r"^(j[0-9a-f]{16})/detect-([0-9a-f]{12})\.out\.json\Z")
+# Y para la conversion a PDF de XPS, libros, comics, SVG y texto (convertworker.py).
+_CONVERT_SOURCE = re.compile(r"^(c[0-9a-f]{16})/convert-([0-9a-f]{12})\.(?:xps|epub|fb2|mobi|cbz|svg|txt)\Z")
+_CONVERT_DEST = re.compile(r"^(c[0-9a-f]{16})/convert-([0-9a-f]{12})\.pdf\Z")
+# Las operaciones que abren uno de esos documentos.
+_CONVERT_OPS = frozenset({"doc.open", "doc.merge", "pages.insertFile"})
 
 
 def _key(raw: str) -> str:
@@ -187,12 +210,14 @@ class Grant:
     net_left: int = 0
     word: bool = False
     scan: bool = False
+    convert: bool = False  # puede pedir la conversion a PDF de un documento (ver _convert)
     office: bool = False  # puede pedir que se lance x2t (ver _office_x2t)
     # Lo que esta operacion puede pedir a la IA (ver aibroker.AI_OPS) y cuantas veces lo ha hecho.
     ai_ops: frozenset[str] = frozenset()
     ai_calls: int = 0
     cancelled: bool = False
-    process: Any = None  # proceso auxiliar en curso (Word o busqueda del papel)
+    process: Any = None  # proceso auxiliar en curso (Word, busqueda del papel, conversion o x2t)
+    busy: bool = False  # reservado (bajo Broker._lock) mientras hay uno: uno a la vez por permiso
 
     def __repr__(self) -> str:
         return f"<Grant {self.method}>"
@@ -603,9 +628,20 @@ class Broker:
             grant.write[_key(params["path"])] = _WRITE[method]
         if method in _NEW_IN and isinstance(params.get("dir"), str):
             grant.new_dirs[_key(params["dir"])] = _NEW_IN[method]
-        grant.word = method == "tools.exportWord"
+        grant.word = method in _WORD_OPS
         grant.scan = method == "scan.add"
+        grant.convert = method in _CONVERT_OPS
         grant.office = method in _OFFICE_X2T
+        if not self.sandboxed and method in _NEEDS_ISOLATION_OPS:
+            raw = params.get("path")
+            if isinstance(raw, str) and Path(raw).suffix.lower() in _NEEDS_ISOLATION:
+                raise EngineError(
+                    "unsupported",
+                    _(
+                        "Sin el aislamiento de seguridad de Molino, Documentos no abre páginas web ni libros electrónicos: "
+                        "podrían pedir cosas a internet al abrirlos. Abre los libros con Molino PDF."
+                    ),
+                )
         grant.ai_ops = AI_OPS.get(method, frozenset())
         if method in ("sign.validate", "tramite.check") and params.get("online") is True:
             # Validar firmas en linea (tambien al comprobar para un tramite): solo la revocacion.
@@ -982,20 +1018,27 @@ class Broker:
 
     def _word(self, grant: Grant, params: dict[str, Any], payload: bytes) -> tuple[dict[str, Any], bytes]:
         source, dest = _text(params, "source", 200), _text(params, "dest", 200)
-        if not grant.word or not _WORD_SOURCE.match(source) or not _WORD_DEST.match(dest) or len(payload) > 4096:
+        if (
+            not grant.word
+            or not _WORD_SOURCE.match(source) or not _WORD_DEST.match(dest) or len(payload) > 4096
+        ):
             raise denied(_("Operación no permitida."))
         assert self._worker_root is not None
         # Las rutas solo se pasan como argumentos a otro proceso aislado: este
         # proceso no abre nada dentro de la carpeta del motor.
-        command, cwd, _readable = self._command()
-        job = sandbox.Job(memory_limit=sandbox.process_memory_limit())
+        self._reserve(grant)
+        job = None
         try:
+            command, cwd, _readable = self._command()
+            job = sandbox.Job(memory_limit=sandbox.process_memory_limit())
             child = sandbox.spawn(
                 [*command, "--word-worker", str(self._worker_root / source), str(self._worker_root / dest)],
                 cwd=cwd, env=self._env, container=self._container if self.sandboxed else None, job=job,
             )
         except BaseException:
-            job.close()
+            grant.busy = False
+            if job is not None:
+                job.close()
             raise
         grant.process = child
         threading.Thread(target=_drain, args=(child.stdout,), daemon=True).start()
@@ -1021,6 +1064,7 @@ class Broker:
             return {"code": code}, b""
         finally:
             grant.process = None
+            grant.busy = False
             child.kill()
             child.close()
             job.close()
@@ -1034,15 +1078,19 @@ class Broker:
         if not grant.scan or asked is None or answer is None or asked.groups() != answer.groups() or payload:
             raise denied(_("Operación no permitida."))
         assert self._worker_root is not None
-        command, cwd, _readable = self._command()
-        job = sandbox.Job(memory_limit=sandbox.process_memory_limit())
+        self._reserve(grant)
+        job = None
         try:
+            command, cwd, _readable = self._command()
+            job = sandbox.Job(memory_limit=sandbox.process_memory_limit())
             child = sandbox.spawn(
                 [*command, "--scan-worker", str(self._worker_root / request), str(self._worker_root / result)],
                 cwd=cwd, env=self._env, container=self._container if self.sandboxed else None, job=job,
             )
         except BaseException:
-            job.close()
+            grant.busy = False
+            if job is not None:
+                job.close()
             raise
         grant.process = child
         threading.Thread(target=_drain, args=(child.stdout,), daemon=True).start()
@@ -1067,10 +1115,72 @@ class Broker:
             return {"code": code}, b""
         finally:
             grant.process = None
+            grant.busy = False
             child.kill()
             child.close()
             job.close()
 
+
+    def _convert(self, grant: Grant, params: dict[str, Any], payload: bytes) -> tuple[dict[str, Any], bytes]:
+        """Convierte a PDF un XPS, libro, comic, SVG o texto, en otro proceso aislado (como ``_scan``)."""
+        from . import convertworker
+        from .documents import CONVERT_TIMEOUT
+
+        source, dest = _text(params, "source", 200), _text(params, "dest", 200)
+        given, wanted = _CONVERT_SOURCE.match(source), _CONVERT_DEST.match(dest)
+        # El origen y el destino, con nombres de forma fija y de la misma conversion.
+        if not grant.convert or given is None or wanted is None or given.groups() != wanted.groups() or payload:
+            raise denied(_("Operación no permitida."))
+        assert self._worker_root is not None
+        self._reserve(grant)
+        job = None
+        try:
+            command, cwd, _readable = self._command()
+            job = sandbox.Job(memory_limit=sandbox.process_memory_limit())
+            child = sandbox.spawn(
+                [*command, "--convert-worker", str(self._worker_root / source), str(self._worker_root / dest)],
+                cwd=cwd, env=self._env, container=self._container if self.sandboxed else None, job=job,
+            )
+        except BaseException:
+            grant.busy = False
+            if job is not None:
+                job.close()
+            raise
+        grant.process = child
+        threading.Thread(target=_drain, args=(child.stdout,), daemon=True).start()
+        threading.Thread(target=_drain, args=(child.stderr,), daemon=True).start()
+        try:
+            try:
+                child.stdin.close()  # no necesita nada por la entrada
+            except OSError:
+                pass
+            deadline = time.monotonic() + CONVERT_TIMEOUT
+            while True:
+                code = child.wait(0.25)
+                if code is not None:
+                    break
+                if grant.cancelled:
+                    raise Cancelled()
+                if time.monotonic() > deadline:
+                    log.warning("la conversion a PDF ha superado el tiempo maximo")
+                    return {"code": convertworker.EXIT_TIMEOUT}, b""
+            if grant.cancelled:
+                raise Cancelled()
+            return {"code": code}, b""
+        finally:
+            grant.process = None
+            grant.busy = False
+            child.kill()
+            child.close()
+            job.close()
+
+    def _reserve(self, grant: Grant) -> None:
+        """Un proceso auxiliar a la vez por permiso, comprobado y reservado de una vez
+        (con dos, cancelar solo pararia el ultimo). Se libera al terminar."""
+        with self._lock:
+            if grant.busy:
+                raise denied(_("Operación no permitida."))
+            grant.busy = True
 
     def _office_x2t(self, grant: Grant, params: dict[str, Any], payload: bytes) -> tuple[dict[str, Any], bytes]:
         """Lanza x2t (el de la pieza configurada) para un trabajo del motor, en otro proceso aislado."""
@@ -1081,14 +1191,18 @@ class Broker:
             command = office.x2t_command(self._office, self._worker_root, params)
         except ValueError:
             raise denied(_("Operación no permitida.")) from None
-        job = sandbox.Job(memory_limit=sandbox.process_memory_limit())
+        self._reserve(grant)
+        job = None
         try:
+            job = sandbox.Job(memory_limit=sandbox.process_memory_limit())
             child = sandbox.spawn(
                 command, cwd=str(self._office.converter), env=self._env,
                 container=self._container if self.sandboxed else None, job=job,
             )
         except BaseException:
-            job.close()
+            grant.busy = False
+            if job is not None:
+                job.close()
             raise
         grant.process = child
         threading.Thread(target=_drain, args=(child.stdout,), daemon=True).start()
@@ -1113,6 +1227,7 @@ class Broker:
             return {"code": code}, b""
         finally:
             grant.process = None
+            grant.busy = False
             child.kill()
             child.close()
             job.close()
@@ -1167,6 +1282,7 @@ _CALLS: dict[str, Callable[[Broker, Grant, dict[str, Any], bytes], tuple[dict[st
     "trust.material": Broker._trust,
     "word.convert": Broker._word,
     "scan.detect": Broker._scan,
+    "doc.convert": Broker._convert,
     "office.x2t": Broker._office_x2t,
     "ai.run": Broker._ai_run,
 }

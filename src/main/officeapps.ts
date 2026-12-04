@@ -17,9 +17,26 @@ export const OFFICE_KINDS: OfficeKind[] = ['word', 'cell', 'slide']
 
 /** Extensiones que abre cada app: las que convierte el motor (engine/molino_engine/office.py, OPEN_FORMATS). */
 export const OPENS: Record<OfficeKind, string[]> = {
-  word: ['.docx', '.doc', '.odt', '.rtf'],
-  cell: ['.xlsx', '.xls', '.ods', '.csv'],
-  slide: ['.pptx', '.ppt', '.odp']
+  word: ['.docx', '.doc', '.odt', '.rtf', '.docm', '.dotx', '.dotm', '.ott', '.fodt', '.txt', '.md', '.markdown', '.html', '.htm', '.epub', '.fb2', '.pages'],
+  cell: ['.xlsx', '.xls', '.ods', '.csv', '.xlsm', '.xltx', '.xltm', '.xlsb', '.ots', '.fods', '.tsv', '.numbers'],
+  slide: ['.pptx', '.ppt', '.odp', '.pptm', '.ppsx', '.ppsm', '.potx', '.potm', '.otp', '.fodp', '.key']
+}
+
+/**
+ * Plantillas: se abren como un documento nuevo, sin archivo propio (como en
+ * Word, Excel y PowerPoint), con el nombre de la plantilla y la extensión del
+ * documento que sale de ella («Guardar» pregunta dónde).
+ */
+export const TEMPLATE_DOCUMENT: Record<string, string> = {
+  '.dotx': '.docx',
+  '.dotm': '.docm',
+  '.ott': '.odt',
+  '.xltx': '.xlsx',
+  '.xltm': '.xlsm',
+  '.ots': '.ods',
+  '.potx': '.pptx',
+  '.potm': '.pptm',
+  '.otp': '.odp'
 }
 
 /** La app que abre un archivo, por su extensión (null si ninguna). */

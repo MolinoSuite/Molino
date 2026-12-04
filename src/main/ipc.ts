@@ -16,6 +16,7 @@ import { fmt, L, lang, locale } from './i18n'
 import { log } from './log'
 import { openOfficeLegal, type OfficePiece } from './office'
 import { officeKindOf, openDefaultApps } from './officeapps'
+import { DJVU_EXTENSIONS, IMAGE_EXTENSIONS, PDF_DOCUMENT_EXTENSIONS } from './formats'
 import { byName, type ExplorerAction, stem } from './explorer'
 import type { PrintService } from './print'
 import { CallId, DocId, PageId, PrintStartSchema } from './printschema'
@@ -120,13 +121,25 @@ const SHARED_CHANNELS = new Set([
 /** Y sus avisos, que llegan a todas esas ventanas. */
 const SHARED_EVENTS = new Set(['settings:changed', 'ai:progress', 'ai:changed', 'ai:error'])
 
-/** Filtros del diálogo de abrir (es una función: el idioma se fija después de cargar este módulo). */
-const openFilters = (): Electron.FileFilter[] => [
-  { name: L.main.filters.pdfAndImages, extensions: ['pdf', 'png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'gif', 'webp'] },
-  { name: 'PDF', extensions: ['pdf'] }
-]
-export const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'gif', 'webp']
-const OPENABLE = new Set(['.pdf', ...IMAGE_EXTENSIONS.map((e) => `.${e}`)])
+/**
+ * Filtros del diálogo de abrir (es una función: el idioma se fija después de
+ * cargar este módulo). DjVu solo con Molino Suite: lo convierte Documentos.
+ */
+const openFilters = (suite: boolean): Electron.FileFilter[] => {
+  const documents = [...PDF_DOCUMENT_EXTENSIONS, ...(suite ? DJVU_EXTENSIONS : [])]
+  return [
+    { name: L.main.filters.supported, extensions: ['pdf', ...IMAGE_EXTENSIONS, ...documents] },
+    { name: 'PDF', extensions: ['pdf'] },
+    { name: L.main.filters.images, extensions: IMAGE_EXTENSIONS },
+    { name: L.main.filters.documents, extensions: documents }
+  ]
+}
+/** Lo que abre Molino PDF: PDF, imágenes y documentos que el motor convierte a PDF (engine/molino_engine/documents.py). */
+const OPENABLE = new Set(['pdf', ...IMAGE_EXTENSIONS, ...PDF_DOCUMENT_EXTENSIONS, ...DJVU_EXTENSIONS].map((e) => `.${e}`))
+const PDF_DOCUMENTS = new Set(PDF_DOCUMENT_EXTENSIONS.map((e) => `.${e}`))
+const DJVU = new Set(DJVU_EXTENSIONS.map((e) => `.${e}`))
+/** Imágenes que se eligen para ponerlas en el documento: la interfaz también las dibuja (Chromium no lee JPEG 2000). */
+const PICKABLE_IMAGES = IMAGE_EXTENSIONS.filter((e) => e !== 'jp2')
 const MAX_PICKED_IMAGE = 60 * 1024 * 1024
 
 function token(): string {
@@ -156,6 +169,16 @@ function freeTarget(path: string): string {
 
 export function isOpenable(path: string): boolean {
   return OPENABLE.has(extname(path).toLowerCase())
+}
+
+/** Un documento que el motor de PDF convierte (XPS, libros, cómics, SVG, texto), aunque Documentos también abra alguno. */
+function isPdfDocument(path: string): boolean {
+  return PDF_DOCUMENTS.has(extname(path).toLowerCase())
+}
+
+/** Un DjVu: lo pasa a PDF x2t, el conversor de Documentos (solo con Molino Suite). */
+function isDjvu(path: string): boolean {
+  return DJVU.has(extname(path).toLowerCase())
 }
 
 /**
@@ -432,8 +455,9 @@ export class Bridge {
           continue
         }
         const params: Record<string, unknown> = { path }
-        if (password !== undefined) params.password = password
-        const { result } = await this.engine.request<DocDescriptor>('doc.open', params, { priority: 9 })
+        if (password !== undefined && !isDjvu(path)) params.password = password
+        // Un DjVu, con su propia operación: es la única de abrir que puede lanzar x2t (engine/molino_engine/broker.py).
+        const { result } = await this.engine.request<DocDescriptor>(isDjvu(path) ? 'doc.openDjvu' : 'doc.open', params, { priority: 9 })
         // La ruta es la que eligió el usuario, no la que diga el motor: el motor
         // lee PDF ajenos y no se le deja decidir dónde se guardará después
         // (A01:2025). Del motor solo se toma si el documento tiene archivo
@@ -522,26 +546,36 @@ export class Bridge {
     const fail = (path: string, error: unknown): void => {
       outcomes.push({ ok: false, name: basename(path), error: toInfo(error) })
     }
-    // Molino PDF suelto no trae Documentos, Hojas y Presentaciones: lo dice por cada uno.
+    // Lo que convierte el motor de PDF va primero: un .txt, un .epub o un .fb2
+    // también los abre Documentos, pero «Convertir a PDF» los pasa directamente.
+    const byPdfEngine = (path: string): boolean => isOpenable(path) && extname(path).toLowerCase() !== '.pdf'
+    const byOffice = (path: string): boolean => !byPdfEngine(path) && officeKindOf(path) !== null
+    // Molino PDF suelto no trae Documentos, Hojas y Presentaciones (ni su conversor de DjVu): lo dice por cada uno.
     const needsSuite = (path: string): boolean => {
-      if (officeKindOf(path) === null || this.office.available) return false
-      fail(path, new EngineError({ code: 'unsupported', message: fmt(L.main.explorer.officeNeeded, { name: basename(path) }) }))
+      if (this.office.available || !(byOffice(path) || isDjvu(path))) return false
+      const message = isDjvu(path) ? L.main.explorer.djvuNeeded : L.main.explorer.officeNeeded
+      fail(path, new EngineError({ code: 'unsupported', message: fmt(message, { name: basename(path) }) }))
       return true
     }
     try {
       if (action === 'pdf') {
-        const list = paths.filter((path) => officeKindOf(path) !== null || (isOpenable(path) && extname(path).toLowerCase() !== '.pdf')).slice(0, 50)
+        const list = paths.filter((path) => byPdfEngine(path) || byOffice(path)).slice(0, 50)
         if (list.length === 0) throw new EngineError({ code: 'invalid_params', message: L.main.explorer.nothing })
         for (const [n, path] of list.entries()) {
           if (needsSuite(path)) continue
           this.send('files:busy', { title: L.main.explorer.converting, message: fmt(L.main.explorer.file, { name: basename(path), done: n + 1, total: list.length }) })
           try {
             const target = freeTarget(path)
-            if (officeKindOf(path) !== null) {
+            if (byOffice(path)) {
               await this.officeToPdf(path, target)
               outcomes.push(...(await this.openPaths([target], undefined, true)))
             } else {
-              const { result } = await this.engine.request<DocDescriptor>('doc.fromImages', { paths: [path] }, { priority: 9 })
+              // Imágenes, con «Crear PDF desde imágenes»; los documentos, como al abrirlos (los convierte el motor).
+              const { result } = isDjvu(path)
+                ? await this.engine.request<DocDescriptor>('doc.openDjvu', { path }, { priority: 9 })
+                : isPdfDocument(path)
+                  ? await this.engine.request<DocDescriptor>('doc.open', { path }, { priority: 9 })
+                  : await this.engine.request<DocDescriptor>('doc.fromImages', { paths: [path] }, { priority: 9 })
               try {
                 const saved = await this.saveTo(result.doc, target, false)
                 outcomes.push({ ok: true, doc: { ...result, state: saved.state ?? result.state } })
@@ -556,14 +590,15 @@ export class Bridge {
           }
         }
       } else if (action === 'combinar') {
-        const list = byName(paths.filter((path) => isOpenable(path) || officeKindOf(path) !== null)).slice(0, 100)
+        const list = byName(paths.filter((path) => isOpenable(path) || byOffice(path))).slice(0, 100)
         if (list.length < 2) throw new EngineError({ code: 'invalid_params', message: L.main.explorer.mergeTwo })
-        // Los de oficina se pasan antes a PDF, en una carpeta temporal que se borra al acabar.
-        const temp = list.some((path) => officeKindOf(path) !== null) ? mkdtempSync(join(tmpdir(), 'molino-combinar-')) : null
+        // Los de oficina y los DjVu se pasan antes a PDF, en una carpeta temporal que se borra al acabar.
+        const temp = list.some((path) => byOffice(path) || isDjvu(path)) ? mkdtempSync(join(tmpdir(), 'molino-combinar-')) : null
         try {
           const inputs: string[] = []
           for (const [n, path] of list.entries()) {
-            if (officeKindOf(path) === null) {
+            // PDF, imágenes y documentos: los convierte el propio «combinar» del motor.
+            if (!byOffice(path) && !isDjvu(path)) {
               inputs.push(path)
               continue
             }
@@ -571,7 +606,8 @@ export class Bridge {
             this.send('files:busy', { title: L.main.explorer.merging, message: fmt(L.main.explorer.file, { name: basename(path), done: n + 1, total: list.length }) })
             const pdf = join(temp, `${n + 1}.pdf`)
             try {
-              await this.officeToPdf(path, pdf)
+              if (isDjvu(path)) await this.djvuToPdf(path, pdf)
+              else await this.officeToPdf(path, pdf)
               inputs.push(pdf)
             } catch (error) {
               fail(path, error)
@@ -599,6 +635,16 @@ export class Bridge {
       this.send('files:busy', null)
     }
     if (outcomes.length > 0) this.send('files:opened', outcomes)
+  }
+
+  /** Un DjVu a PDF (lo convierte x2t al abrirlo, engine/molino_engine/ops/document.py), guardado en ``target``. */
+  private async djvuToPdf(path: string, target: string): Promise<void> {
+    const { result } = await this.engine.request<DocDescriptor>('doc.openDjvu', { path }, { priority: 9 })
+    try {
+      await this.engine.request('doc.save', { doc: result.doc, path: target, force: true }, { priority: 9 })
+    } finally {
+      await this.engine.request('doc.close', { doc: result.doc }, { priority: 9 }).catch(() => undefined)
+    }
   }
 
   /** Un documento de oficina a PDF, con el motor de Documentos, Hojas y Presentaciones (como «molino convertir»). */
@@ -734,7 +780,7 @@ export class Bridge {
       const chosen = await dialog.showOpenDialog(this.requireWindow(), {
         title: L.common.open,
         properties: ['openFile', 'multiSelections'],
-        filters: openFilters()
+        filters: openFilters(this.office.available)
       })
       return chosen.canceled ? [] : this.openPaths(chosen.filePaths)
     })
@@ -785,7 +831,7 @@ export class Bridge {
       const chosen = await dialog.showOpenDialog(this.requireWindow(), {
         title: L.main.dialogs.pickImage,
         properties: ['openFile'],
-        filters: [{ name: L.main.filters.images, extensions: IMAGE_EXTENSIONS }]
+        filters: [{ name: L.main.filters.images, extensions: PICKABLE_IMAGES }]
       })
       if (chosen.canceled || chosen.filePaths.length === 0) return null
       const path = chosen.filePaths[0]
@@ -846,7 +892,7 @@ export class Bridge {
           const chosen = await dialog.showOpenDialog(this.requireWindow(), {
             title: L.main.dialogs.pickMerge,
             properties: ['openFile', 'multiSelections'],
-            filters: openFilters()
+            filters: openFilters(false) // combinar e insertar no admiten DjVu: se abre antes
           })
           if (chosen.canceled || chosen.filePaths.length === 0) return null
           if (chosen.filePaths.length < 2) {
@@ -985,7 +1031,7 @@ export class Bridge {
           const chosen = await dialog.showOpenDialog(this.requireWindow(), {
             title: L.main.dialogs.insertPages,
             properties: ['openFile'],
-            filters: openFilters()
+            filters: openFilters(false)
           })
           if (chosen.canceled || chosen.filePaths.length === 0) return null
           path = chosen.filePaths[0]
@@ -1070,7 +1116,7 @@ export class Bridge {
       'files:exportAs',
       z.object({
         doc: DocId,
-        kind: z.enum(['optimize', 'images', 'text', 'word']),
+        kind: z.enum(['optimize', 'images', 'text', 'word', 'odt', 'excel', 'powerpoint', 'html', 'markdown', 'tiff']),
         options: z.record(z.string(), z.unknown()),
         callId: z.number().int().positive().optional()
       }),
@@ -1099,7 +1145,20 @@ export class Bridge {
               title: L.main.dialogs.saveCompressed
             },
             text: { method: 'tools.exportText', ext: 'txt', label: L.main.filters.text, suffix: '', title: L.main.dialogs.exportText },
-            word: { method: 'tools.exportWord', ext: 'docx', label: L.main.office.formats['.docx'], suffix: '', title: L.main.dialogs.exportWord }
+            word: { method: 'tools.exportWord', ext: 'docx', label: L.main.office.formats['.docx'], suffix: '', title: L.main.dialogs.exportWord },
+            // A ODT: primero a Word y después con el conversor de Documentos (solo con Molino Suite).
+            odt: { method: 'tools.exportOdt', ext: 'odt', label: L.main.office.formats['.odt'], suffix: '', title: L.main.dialogs.exportOdt },
+            excel: { method: 'tools.exportExcel', ext: 'xlsx', label: L.main.office.formats['.xlsx'], suffix: '', title: L.main.dialogs.exportExcel },
+            powerpoint: {
+              method: 'tools.exportPowerPoint',
+              ext: 'pptx',
+              label: L.main.office.formats['.pptx'],
+              suffix: '',
+              title: L.main.dialogs.exportPowerPoint
+            },
+            html: { method: 'tools.exportHtml', ext: 'html', label: L.main.office.formats['.html'], suffix: '', title: L.main.dialogs.exportHtml },
+            markdown: { method: 'tools.exportMarkdown', ext: 'md', label: L.main.filters.markdown, suffix: '', title: L.main.dialogs.exportMarkdown },
+            tiff: { method: 'tools.exportTiff', ext: 'tif', label: L.main.filters.tiff, suffix: '', title: L.main.dialogs.exportTiff }
           }[kind]
           const chosen = await dialog.showSaveDialog(this.requireWindow(), {
             title: spec.title,

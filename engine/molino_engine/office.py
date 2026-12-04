@@ -28,36 +28,55 @@ import html
 import json
 import os
 import re
+import struct
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
-# Formatos que se abren: extension -> (editor, codigo de x2t).
-OPEN_FORMATS: dict[str, tuple[str, int]] = {
-    ".docx": ("word", 65),
-    ".doc": ("word", 66),
-    ".odt": ("word", 67),
-    ".rtf": ("word", 68),
-    ".xlsx": ("cell", 257),
-    ".xls": ("cell", 258),
-    ".ods": ("cell", 259),
-    ".csv": ("cell", 260),
-    ".pptx": ("slide", 129),
-    ".ppt": ("slide", 130),
-    ".odp": ("slide", 131),
+# Formatos que se abren: extension -> editor. x2t reconoce el formato por su
+# contenido; antes, el motor comprueba que el archivo es de su familia
+# (ops/office.py: comprimido, OLE, RTF, XML o texto).
+OPEN_FORMATS: dict[str, str] = {
+    # Word y OpenDocument, con macros (se conservan; Molino no las ejecuta) y plantillas.
+    **dict.fromkeys((".docx", ".doc", ".odt", ".rtf", ".docm", ".dotx", ".dotm", ".ott", ".fodt"), "word"),
+    # Texto, Markdown (lo convierte Molino: markdown.py), paginas web, libros electronicos y Pages de Apple.
+    **dict.fromkeys((".txt", ".md", ".markdown", ".html", ".htm", ".epub", ".fb2", ".pages"), "word"),
+    **dict.fromkeys((".xlsx", ".xls", ".ods", ".csv", ".xlsm", ".xltx", ".xltm", ".xlsb", ".ots", ".fods", ".tsv", ".numbers"), "cell"),
+    **dict.fromkeys((".pptx", ".ppt", ".odp", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm", ".otp", ".fodp", ".key"), "slide"),
 }
-# Formatos en los que se guarda cada editor.
+# Las familias de los que no son comprimidos ni OLE: RTF, XML (los OpenDocument
+# de un solo archivo y FictionBook) y texto (con su codificacion).
+RTF_SUFFIXES = frozenset({".rtf"})
+XML_SUFFIXES = frozenset({".fodt", ".fods", ".fodp", ".fb2"})
+TEXT_SUFFIXES = frozenset({".txt", ".md", ".markdown", ".html", ".htm", ".csv", ".tsv"})
+MARKDOWN_SUFFIXES = frozenset({".md", ".markdown"})
+HTML_SUFFIXES = frozenset({".html", ".htm"})
+# Markdown no lo escribe x2t: guarda un .docx y Molino lo pasa a Markdown (markdown.py).
+MARKDOWN = -1
+# Formatos en los que se guarda cada editor: extension -> codigo de x2t.
 SAVE_FORMATS: dict[str, dict[str, int]] = {
-    # Ademas de los de siempre, para exportar: texto sin formato, pagina web y libro electronico.
-    "word": {".docx": 65, ".odt": 67, ".rtf": 68, ".txt": 69, ".html": 70, ".epub": 72},
-    "cell": {".xlsx": 257, ".ods": 259, ".csv": 260},
-    # .ppsx: se abre presentando.
-    "slide": {".pptx": 129, ".odp": 131, ".ppsx": 132},
+    # Ademas de los de siempre, para exportar: pagina web y libro electronico.
+    "word": {
+        ".docx": 65, ".odt": 67, ".rtf": 68, ".txt": 69, ".html": 70, ".epub": 72,
+        ".docm": 75, ".dotx": 76, ".dotm": 77, ".ott": 79, ".md": MARKDOWN, ".markdown": MARKDOWN,
+    },
+    "cell": {
+        ".xlsx": 257, ".xls": 258, ".ods": 259, ".csv": 260, ".tsv": 260,
+        ".xlsm": 261, ".xltx": 262, ".xltm": 263, ".xlsb": 264, ".ots": 266,
+    },
+    # .ppsx y .ppsm: se abren presentando.
+    "slide": {".pptx": 129, ".odp": 131, ".ppsx": 132, ".pptm": 133, ".ppsm": 134, ".potx": 135, ".potm": 136, ".otp": 138},
 }
 SAVE_SUFFIXES: tuple[str, ...] = tuple(sorted({s for formats in SAVE_FORMATS.values() for s in formats}))
 # Los que solo sirven para exportar una copia (el documento sigue siendo el de antes).
-EXPORT_ONLY = frozenset({".txt", ".html", ".epub", ".ppsx"})
+EXPORT_ONLY = frozenset({".html", ".epub"})
+# Se pueden guardar cifrados con contrasena (los de Office).
+ENCRYPTABLE = frozenset({".docx", ".docm", ".dotx", ".dotm", ".xlsx", ".xlsm", ".xltx", ".xltm", ".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm"})
+MAX_TEXT_INPUT = 50 * 1024**2  # un texto, CSV o pagina web mas grande no se abre
+MAX_MARKDOWN = 4 * 1024**2  # Markdown: lo convierte Molino a .docx (python-docx, unos segundos por mega)
+MAX_HTML = 32 * 1024**2  # una pagina web: la limpia Molino antes (htmlfix.py), unos segundos por mega
 # Documento nuevo: la plantilla vacia de la pieza para cada editor.
 NEW_FILES = {"word": "new.docx", "cell": "new.xlsx", "slide": "new.pptx"}
 CANVAS = 8192  # Editor.bin, el formato de trabajo de los editores
@@ -125,6 +144,488 @@ def csv_text(head: bytes, encoding: int) -> str:
     return text
 
 
+def text_of(data: bytes, encoding: int) -> str:
+    """Todo el texto de un archivo con la codificacion de ``csv_encoding`` (lo que no encaje, como un rombo)."""
+    codec = {UTF8: "utf-8-sig", UTF16LE: "utf-16", UTF16BE: "utf-16", WINDOWS_1252: "cp1252"}[encoding]
+    return data.decode(codec, errors="replace")
+
+
+# x2t reconoce el formato por el contenido, no por el nombre, y no hace caso de
+# m_nFormatFrom (con el, ademas, no abre ni textos ni CSV). En sus primeros KB, un
+# texto con «<html» seria una pagina web (sin pasar por htmlfix.py); con las
+# cabeceras de una pagina guardada (MHT), «%PDF-», un XML (FB2, hojas de Excel
+# 2003...) o un RTF, otra cosa. Se mira en el texto y en los bytes tal cual.
+_OTHER_FORMAT_ANYWHERE = (
+    "<html", "<!doctype html", "<body", "content-type:", "mime-version:", "%pdf-", "<?xml", "<workbook",
+    "<fictionbook", "{\\rtf", "hwp document file", "onlyofficeform",
+)
+_OTHER_FORMAT_START = ("<", "docy;", "xlsy;", "ppty;", "at&tform")
+# Como empieza un XML que libxml2 reconoce solo, sin marca (EBCDIC, UCS-4,
+# UTF-16): si x2t no viera otra cosa, lo leeria como XML, y con «<html», como pagina.
+_XML_AUTODETECT = (
+    b"\x4c\x6f\xa7\x94", b"\x00\x00\x00\x3c", b"\x3c\x00\x00\x00", b"\x00\x00\x3c\x00", b"\x00\x3c\x00\x00",
+    b"\x00\x3c\x00\x3f", b"\x3c\x00\x3f\x00",
+)
+_BOM = "\N{ZERO WIDTH NO-BREAK SPACE}"
+_BLANK = _BOM + " \t\r\n\x0b\x0c"
+
+
+def text_looks_like_other_format(sample: str, raw: bytes = b"") -> bool:
+    """Un texto (CSV) que x2t leeria como otro formato (ver arriba)."""
+    if raw[:4] in _XML_AUTODETECT:
+        return True
+    for head in (sample[: 16 * 1024].lower(), raw[: 16 * 1024].decode("latin-1").lower()):
+        if any(mark in head for mark in _OTHER_FORMAT_ANYWHERE) or head.lstrip(_BLANK).startswith(_OTHER_FORMAT_START):
+            return True
+    return False
+
+
+# Un .txt lo escribe Molino como .docx, como lo abre x2t (cada linea un parrafo en
+# Courier New, sin espacio despues, con sus tabuladores), y x2t ya no ve el texto.
+# Ese formato va una vez, en lo predeterminado del documento: una linea vacia es
+# «<w:p></w:p>» y un tabulador «<w:tab/>»; todo se escribe por partes.
+MAX_TEXT_LINES = 2_000_000
+MAX_TEXT_TABS = 2_000_000
+_W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_TEXT_TOKENS = re.compile(r"\r\n|\r|\n|\t|[^\t\r\n]{1,65536}")
+_TEXT_INVALID = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f" + chr(0xFFFE) + chr(0xFFFF) + "]")
+_TEXT_TYPES = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+    '<Default Extension="xml" ContentType="application/xml"/>'
+    '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+    '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+    "</Types>"
+)
+_TEXT_RELS = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+    "</Relationships>"
+)
+_TEXT_DOCUMENT_RELS = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+    "</Relationships>"
+)
+_TEXT_STYLES = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    f'<w:styles xmlns:w="{_W}"><w:docDefaults>'
+    '<w:rPrDefault><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/></w:rPr></w:rPrDefault>'
+    '<w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault>'
+    "</w:docDefaults>"
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>'
+    "</w:styles>"
+)
+
+
+class TextTooLarge(ValueError):
+    """Un texto con demasiadas lineas o tabuladores para abrirlo como documento."""
+
+
+def text_to_docx(text: str, dest: Path, check_cancel: Callable[[], None] | None = None) -> None:
+    """Escribe en ``dest`` el .docx de un texto (ver arriba): en tiempo lineal y
+    con la memoria acotada (por partes de 1 MB). ``TextTooLarge`` si se pasa de
+    ``MAX_TEXT_LINES`` lineas o ``MAX_TEXT_TABS`` tabuladores."""
+    lines, tabs, pending = 1, 0, 0
+    run = False  # dentro de un <w:r>
+    out: list[str] = ["<w:p>"]
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", _TEXT_TYPES)
+        archive.writestr("_rels/.rels", _TEXT_RELS)
+        archive.writestr("word/_rels/document.xml.rels", _TEXT_DOCUMENT_RELS)
+        archive.writestr("word/styles.xml", _TEXT_STYLES)
+        with archive.open("word/document.xml", "w") as document:
+            document.write(f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{_W}"><w:body>'.encode())
+            for match in _TEXT_TOKENS.finditer(text, 1 if text.startswith(_BOM) else 0):
+                token = match.group()
+                if token[0] in "\r\n":
+                    lines += 1
+                    if lines > MAX_TEXT_LINES:
+                        raise TextTooLarge()
+                    out.append("</w:r></w:p><w:p>" if run else "</w:p><w:p>")
+                    run = False
+                elif token == "\t":
+                    tabs += 1
+                    if tabs > MAX_TEXT_TABS:
+                        raise TextTooLarge()
+                    out.append("<w:tab/>" if run else "<w:r><w:tab/>")
+                    run = True
+                else:
+                    clean = _TEXT_INVALID.sub("", token)
+                    if clean:
+                        out.append(("" if run else "<w:r>") + '<w:t xml:space="preserve">' + html.escape(clean, quote=False) + "</w:t>")
+                        run = True
+                pending += len(token) + 16
+                if pending >= 1024**2:
+                    if check_cancel is not None:
+                        check_cancel()
+                    document.write("".join(out).encode("utf-8"))
+                    out.clear()
+                    pending = 0
+            out.append("</w:r></w:p></w:body></w:document>" if run else "</w:p></w:body></w:document>")
+            document.write("".join(out).encode("utf-8"))
+
+
+# La raiz de cada XML de un solo archivo, con el espacio de nombres de su formato:
+# con otra, x2t lo leeria como el formato que reconociera por su contenido (una
+# hoja de Excel 2003 en un .fods, por ejemplo). Y en sus primeros KB, nada de lo
+# que x2t reconoce de otros formatos (paginas web y guardadas, PDF, XML de Office 2003).
+_ODF = ("<office:document", re.compile(r"""\sxmlns:office\s*=\s*["']urn:oasis:names:tc:opendocument:xmlns:office:1\.0["']"""))
+_FB2 = ("<FictionBook", re.compile(r"""\sxmlns\s*=\s*["']http://www\.gribuser\.ru/xml/fictionbook/2\.0["']"""))
+XML_ROOTS = {".fodt": _ODF, ".fods": _ODF, ".fodp": _ODF, ".fb2": _FB2}
+_XML_OTHER = (
+    "content-type:", "mime-version:", "%pdf-", "mso-application", "schemas-microsoft-com", "2003/wordml", "xmlpackage",
+    "<html", "<!doctype html", "hwp document file", "onlyofficeform",
+)
+_XML_PROLOG = re.compile(r"(?:\s|<\?[^>]{0,500}\?>|<!--.{0,4000}?-->)*", re.DOTALL)
+
+
+def xml_root_is(head: bytes, suffix: str) -> bool:
+    """Que tras la declaracion, los comentarios y las instrucciones, la raiz sea la
+    de ``suffix`` (``XML_ROOTS``), y que no haya nada de otros formatos (``_XML_OTHER``)."""
+    root, namespace = XML_ROOTS[suffix]
+    for mark, codec in ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
+        if head.startswith(mark):
+            text = head[len(mark):].decode(codec, "ignore")
+            break
+    else:
+        codec = "utf-16-le" if head[1:2] == b"\x00" else "utf-16-be" if head[:1] == b"\x00" else "utf-8"
+        text = head.decode(codec, "ignore")
+    lowered = text[: 8 * 1024].lower()
+    if any(mark in lowered for mark in _XML_OTHER) or (suffix != ".fb2" and "<body" in lowered):
+        return False
+    rest = text[_XML_PROLOG.match(text).end():]  # type: ignore[union-attr]
+    if not rest.startswith(root) or rest[len(root) : len(root) + 1] not in (" ", "\t", "\r", "\n"):
+        return False
+    tag_end = rest.find(">")
+    return tag_end > 0 and namespace.search(rest[:tag_end]) is not None
+
+
+MAX_ZIP_ENTRIES = 100_000
+MAX_ZIP_TOTAL = 4 * 1024**3  # lo que x2t descomprime en disco, como mucho
+# Lo que en un XML de un solo archivo (OpenDocument plano, FictionBook) podria
+# hacer que su lector leyera otros archivos o la red, o se multiplicara: en
+# UTF-8 y en UTF-16. Esos formatos no lo usan.
+_XML_DECLS = tuple(
+    word.encode(codec) for word in ("<!ENTITY", "<!DOCTYPE") for codec in ("utf-8", "utf-16-le", "utf-16-be")
+)
+
+
+_MINIZIP_BACK = 0xFFFF  # lo que mira minizip desde el final para encontrar el fin del indice
+MAX_ZIP_DIRECTORY = 16 * 1024**2  # un indice mas grande (cientos de miles de entradas) no se lee
+_MASK64 = (1 << 64) - 1  # minizip cuenta las posiciones con 64 bits, y dan la vuelta
+_CENTRAL = struct.Struct("<4s6H3L5H2L")  # una entrada del indice, sin su nombre ni sus extras
+_LOCAL = struct.Struct("<4s5H3L2H")  # la cabecera local de una entrada
+
+
+@dataclass(frozen=True)
+class ZipIndex:
+    """El indice de un zip como lo ve minizip: donde empieza en el archivo, donde
+    esta lo que lo cierra (el fin de indice, o el de zip64), cuantas entradas dice
+    tener y cuanto hay delante del zip."""
+
+    start: int
+    end: int
+    count: int
+    before: int
+
+
+@dataclass(frozen=True)
+class ZipEntry:
+    """Una entrada del indice como la lee minizip (la cabecera local, donde esta en el archivo)."""
+
+    name: bytes
+    flag: int
+    method: int
+    crc: int
+    compressed: int
+    size: int
+    local: int
+
+
+def _last_signature(fh: BinaryIO, size: int, signature: bytes) -> int | None:
+    """Como minizip: la ultima ``signature`` de los ultimos 0xFFFF bytes (la del
+    principio del archivo no cuenta)."""
+    back = min(_MINIZIP_BACK, size)
+    fh.seek(size - back)
+    found = fh.read(back).rfind(signature)
+    if found < 0 or size - back + found == 0:
+        return None
+    return size - back + found
+
+
+def _zip_index(end: int, offset: int, size: int, count: int) -> ZipIndex | None:
+    if end < (offset + size) & _MASK64:
+        return None
+    before = end - ((offset + size) & _MASK64)
+    return ZipIndex((offset + before) & _MASK64, end, count, before)
+
+
+def minizip_index(path: Path) -> ZipIndex | None:
+    """El zip que abre el minizip de x2t (``unzOpen`` de minizip 1.1, el de zlib
+    1.2.11 en ONLYOFFICE), o None si no lo ve como zip.
+
+    Primero un localizador de zip64 en los ultimos 0xFFFF bytes (aunque no haya
+    fin de indice normal) que apunte a un registro de zip64; si no, el ultimo fin
+    de indice normal de esos bytes. Un disco, y tantas entradas en el como en total.
+    """
+    with open(path, "rb") as fh:
+        size = fh.seek(0, os.SEEK_END)
+        locator = _last_signature(fh, size, b"PK\x06\x07")
+        if locator is not None:
+            fh.seek(locator)
+            data = fh.read(20)
+            if len(data) == 20:
+                _sig, disk, record, disks = struct.unpack("<4sLQL", data)
+                # Un registro en la posicion 0 tampoco cuenta (minizip lo toma por «no hay»).
+                if disk == 0 and disks == 1 and 0 < record < size:
+                    fh.seek(record)
+                    data = fh.read(56)
+                    if data[:4] == b"PK\x06\x06":
+                        if len(data) < 56:
+                            return None
+                        _sig, _size, _made, _needed, disk, disk_cd, count_disk, count, cd_size, cd_offset = struct.unpack("<4sQ2H2L4Q", data)
+                        if disk or disk_cd or count_disk != count:
+                            return None
+                        return _zip_index(record, cd_offset, cd_size, count)
+        end = _last_signature(fh, size, b"PK\x05\x06")
+        if end is None:
+            return None
+        fh.seek(end)
+        data = fh.read(22)
+        if len(data) < 22:
+            return None
+        _sig, disk, disk_cd, count_disk, count, cd_size, cd_offset, _comment = struct.unpack("<4s4H2LH", data)
+        if disk or disk_cd or count_disk != count:
+            return None
+        return _zip_index(end, cd_offset, cd_size, count)
+
+
+def minizip_entries(path: Path, index: ZipIndex) -> list[ZipEntry] | None:
+    """Las entradas que recorre minizip (``unzGoToFirstFile`` y ``unzGoToNextFile``):
+    desde el principio del indice, tantas como dice (con 0 o 0xFFFF, hasta la
+    primera que no es una entrada), con sus extras de zip64 leidos a su manera.
+
+    None si para eso tendria que leer fuera del indice (un zip normal nunca lo
+    hace: su indice acaba justo donde lo que lo cierra) o hay demasiadas.
+    """
+    limit = index.end - index.start
+    if not 0 <= limit <= MAX_ZIP_DIRECTORY:
+        return None
+    with open(path, "rb") as fh:
+        fh.seek(index.start)
+        data = fh.read(limit + 4)
+    if len(data) < limit + 4:
+        return None
+    found: list[ZipEntry] = []
+    pos = 0
+    while True:
+        if data[pos : pos + 4] != b"PK\x01\x02":
+            return found  # minizip para aqui (lo normal: en lo que cierra el indice)
+        if pos + _CENTRAL.size > limit:
+            return None
+        (_sig, _made, _needed, flag, method, _time, _date, crc, compressed, size,
+         name_size, extra_size, comment_size, _disk, _internal, _external, offset) = _CENTRAL.unpack_from(data, pos)
+        following = pos + _CENTRAL.size + name_size + extra_size + comment_size
+        if following > limit:
+            return None
+        name = data[pos + _CENTRAL.size : pos + _CENTRAL.size + name_size]
+        # Los extras: del de zip64 (0x0001) lee lo que haga falta y sigue desde ahi,
+        # aunque el bloque diga que ocupa otra cosa.
+        at, read = pos + _CENTRAL.size + name_size, 0
+        while read < extra_size:
+            if at + 4 > limit:
+                return None
+            header, length = struct.unpack_from("<2H", data, at)
+            at += 4
+            if header == 0x0001:
+                values = [size, compressed, offset]
+                for i, value in enumerate(values):
+                    if value == 0xFFFFFFFF:
+                        if at + 8 > limit:
+                            return None
+                        (values[i],) = struct.unpack_from("<Q", data, at)
+                        at += 8
+                size, compressed, offset = values
+            else:
+                at += length
+            read += 4 + length
+        found.append(ZipEntry(name, flag, method, crc, compressed, size, (offset + index.before) & _MASK64))
+        if len(found) > MAX_ZIP_ENTRIES:
+            return None
+        if index.count != 0xFFFF and len(found) == index.count:
+            return found
+        pos = following
+
+
+def _raw_name(info: zipfile.ZipInfo) -> bytes:
+    """El nombre tal cual esta en el zip (Python lo leyo en UTF-8 o en cp437, segun la marca)."""
+    return info.orig_filename.encode("utf-8" if info.flag_bits & 0x800 else "cp437")
+
+
+def _same_entries(entries: list[ZipEntry], infos: list[zipfile.ZipInfo]) -> bool:
+    """Que minizip y Python leen las mismas entradas: nombre, metodo, tamanos y
+    donde empieza cada una."""
+    if len(entries) != len(infos):
+        return False
+    return all(
+        (entry.name, entry.flag, entry.method, entry.crc, entry.compressed, entry.size, entry.local)
+        == (_raw_name(info), info.flag_bits, info.compress_type, info.CRC, info.compress_size, info.file_size, info.header_offset)
+        for entry, info in zip(entries, infos)
+    )
+
+
+def minizip_opens(path: Path, info: zipfile.ZipInfo) -> bool:
+    """Si minizip abre la entrada (``unz64local_CheckCurrentFileCoherencyHeader``):
+    su cabecera local dice lo mismo que el indice. Si no, x2t la da por leida con
+    lo que hubiera en la memoria."""
+    with open(path, "rb") as fh:
+        fh.seek(info.header_offset)
+        head = fh.read(_LOCAL.size)
+    if len(head) < _LOCAL.size:
+        return False
+    signature, _needed, flags, method, _time, _date, crc, compressed, size, name_size, _extra = _LOCAL.unpack(head)
+    if signature != b"PK\x03\x04" or method != info.compress_type or method not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        return False
+    if not flags & 0x8 and (
+        crc != info.CRC
+        or compressed not in (0xFFFFFFFF, info.compress_size)
+        or size not in (0xFFFFFFFF, info.file_size)
+    ):
+        return False
+    return name_size == len(_raw_name(info))
+
+
+def _python_directory(path: Path) -> int | None:
+    """Cuanto indice va a leer zipfile, que lo lee entero al abrir el zip: lo que
+    dice el fin de indice que encuentra el (``_EndRecData``, el mismo que usa ZipFile)."""
+    with open(path, "rb") as fh:
+        end = zipfile._EndRecData(fh)  # noqa: SLF001
+    return int(end[zipfile._ECD_SIZE]) if end else None  # noqa: SLF001
+
+
+def zip_is_safe(path: Path, prefix_allowed: bool = False) -> bool:
+    """Un zip que x2t va a leer: el mismo para minizip y para Python, nada delante
+    (salvo ``prefix_allowed``), un indice, un numero de entradas y un tamano total
+    razonables, y ningun nombre que salga de su carpeta (``..``, absoluto, con
+    unidad) o lleve un cero (x2t lo corta ahi).
+
+    minizip y Python buscan el indice de distinta manera (hasta donde miran desde
+    el final, el zip64, cuantas entradas leen, los extras de zip64): un zip hecho
+    a proposito haria que cada uno viera otro, y x2t leeria uno sin comprobar.
+    Asi que se recorre como minizip y tiene que salir lo mismo que en Python.
+    """
+    try:
+        seen = minizip_index(path)
+        if seen is None or seen.count > MAX_ZIP_ENTRIES or (seen.before and not prefix_allowed):
+            return False
+        entries = minizip_entries(path, seen)
+        if entries is None:
+            return False
+        # Si Python ve otro indice, no se acepta; pero antes de leerlo, que no sea enorme.
+        python = _python_directory(path)
+        if python is None or python > MAX_ZIP_DIRECTORY:
+            return False
+        with zipfile.ZipFile(path) as archive:
+            infos = archive.infolist()
+            start = archive.start_dir
+        size = path.stat().st_size
+    except (zipfile.BadZipFile, OSError, ValueError, struct.error, EOFError, NotImplementedError, OverflowError):
+        return False
+    if start != seen.start or not _same_entries(entries, infos):
+        return False
+    total = 0
+    for info in infos:
+        name = info.orig_filename.replace("\\", "/")
+        if "\x00" in name or name.startswith("/") or (len(name) > 1 and name[1] == ":") or ".." in name.split("/"):
+            return False
+        if info.header_offset + _LOCAL.size > size:
+            return False  # su cabecera local, fuera del archivo
+        total += info.file_size
+        if total > MAX_ZIP_TOTAL:
+            return False
+    return True
+
+
+def archive_is_safe(path: Path, head: bytes) -> bool:
+    """Lo que x2t podria leer como zip, sea cual sea su nombre o su principio (un
+    zip admite cualquier cosa delante, como un RTF; y minizip lo ve aunque Python
+    no): si lo es para alguno de los dos, que sea seguro (``zip_is_safe``). Si
+    empieza como un zip, sin nada delante."""
+    if head.startswith(b"PK\x03\x04"):
+        return zip_is_safe(path)
+    if minizip_index(path) is None and not zipfile.is_zipfile(path):
+        return True
+    return zip_is_safe(path, prefix_allowed=True)
+
+
+# Las codificaciones en las que ``_XML_DECLS`` se ve tal cual: UTF-8, UTF-16 y
+# las de un byte que dejan igual lo ASCII (las de los libros FB2 en ruso, por
+# ejemplo). Con otra (UTF-7, UCS-4, EBCDIC, las que cambian de modo como ISO-2022),
+# un «<!DOCTYPE» se podria escribir sin esos bytes.
+_XML_ENCODINGS = re.compile(
+    r"^(utf-?8|utf-?16(le|be)?|(us-)?ascii|iso[-_]?8859-\d{1,2}|latin-?\d{1,2}|(windows|cp)-?125\d|koi8-[ru])$",
+    re.IGNORECASE,
+)
+_XML_ENCODING = re.compile(r"""encoding\s*=\s*(["'])([^"']{0,40})\1""")
+_UCS4 = (b"<\x00\x00\x00", b"\x00\x00\x00<", b"\x00<\x00\x00", b"\x00\x00<\x00")
+
+
+def _plain_encoding(head: bytes) -> bool:
+    """Que la declaracion del XML (si la tiene) diga una codificacion de ``_XML_ENCODINGS``."""
+    if head.startswith(_UCS4) or head.startswith((b"\x00\x00\xfe\xff", b"\xff\xfe\x00\x00")):
+        return False
+    for mark, codec in ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
+        if head.startswith(mark):
+            text = head[len(mark):].decode(codec, "ignore")
+            break
+    else:
+        # Sin marca: UTF-16 se ve por los ceros del «<».
+        codec = "utf-16-le" if head[1:2] == b"\x00" else "utf-16-be" if head[:1] == b"\x00" else "utf-8"
+        text = head.decode(codec, "ignore")
+    text = text.lstrip()
+    if not text.startswith("<?xml"):
+        return True  # sin declaracion: UTF-8 o UTF-16
+    end = text.find("?>")
+    if end < 0:
+        return False
+    declared = _XML_ENCODING.search(text[:end])
+    if "encoding" in text[:end] and declared is None:
+        return False
+    return declared is None or _XML_ENCODINGS.match(declared.group(2).strip()) is not None
+
+
+def xml_is_plain(path: Path) -> bool:
+    """Un XML sin declaraciones de tipo ni entidades (ver ``_XML_DECLS``), leido
+    por partes, y en una codificacion en la que se vean (``_plain_encoding``)."""
+    overlap = max(len(d) for d in _XML_DECLS) - 1
+    tail = b""
+    try:
+        with open(path, "rb") as fh:
+            if not _plain_encoding(fh.read(1024)):
+                return False
+            fh.seek(0)
+            while chunk := fh.read(1024**2):
+                block = tail + chunk
+                if any(d in block for d in _XML_DECLS):
+                    return False
+                tail = block[-overlap:]
+    except OSError:
+        return False
+    return True
+
+
+def looks_xml(head: bytes) -> bool:
+    """El principio de un XML (OpenDocument de un solo archivo, FictionBook): «<» tras la marca y los espacios."""
+    for mark, codec in ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
+        if head.startswith(mark):
+            return head[len(mark):].decode(codec, "ignore").lstrip().startswith("<")
+    return head.lstrip().startswith(b"<")
+
+
 def csv_delimiter(text: str, fallback: str = ",") -> int:
     """El separador de un CSV: el que aparece en todas las lineas y lo mismo en cada una.
 
@@ -182,6 +683,13 @@ def _font_name(raw: str) -> str | None:
     return name
 
 
+# Los comprimidos de Office y OpenDocument (con macros y plantillas), donde se buscan.
+_ZIPPED_WITH_FONTS = frozenset({
+    ".docx", ".docm", ".dotx", ".dotm", ".xlsx", ".xlsm", ".xltx", ".xltm", ".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm",
+    ".odt", ".ott", ".ods", ".ots", ".odp", ".otp",
+})
+
+
 def used_fonts(source: Path, suffix: str) -> list[str]:
     """Las fuentes que nombra un documento (las de su tabla, su tema, sus estilos). Sin errores: si no se puede, ninguna."""
     found: list[str] = []
@@ -192,7 +700,7 @@ def used_fonts(source: Path, suffix: str) -> list[str]:
             start = head.find("{\\fonttbl")
             texts = [head[start : start + 64 * 1024]] if start >= 0 else []
             patterns: tuple[re.Pattern[str], ...] = (_RTF_FONT,)
-        elif suffix in (".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp"):
+        elif suffix in _ZIPPED_WITH_FONTS:
             texts = []
             with zipfile.ZipFile(source) as archive:
                 for info in archive.infolist()[:20_000]:

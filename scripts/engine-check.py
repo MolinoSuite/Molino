@@ -9,7 +9,10 @@ blank document and renders its page. Fails if the engine is not sandboxed.
 
 --full also runs every part of the engine built from native code, in the
 process where Molino PDF runs it: open, edit and save; text and Word export (Word in
-its own sandboxed process); splitting; OCR (Tesseract); password protection;
+its own sandboxed process); Excel, PowerPoint, web page, Markdown, TIFF and SVG
+export; text, SVG, e-books and comics opened as PDF (in their own sandboxed
+process), and AVIF and JPEG 2000 pictures;
+splitting; OCR (Tesseract); password protection;
 redaction; forms; signing with a .pfx and validating; photo scanning (OpenCV,
 its own sandboxed process). It also checks that the sandbox blocks a file the
 user did not choose.
@@ -25,7 +28,7 @@ p11-kit-modules, opensc and libnss3-tools.
 --office-piece DIR also runs Documents, Sheets and Presentations with a built
 office piece (office/build.py): the font index, and a new document of each kind
 saved, opened again and exported to PDF, all by its converter (x2t) in the
-sandbox.
+sandbox; and a Markdown file opened with its format and saved back.
 
 --models DIR also runs the local AI with the basic models (llama.cpp and ONNX
 Runtime, in its own sandboxed process): search by meaning, personal data
@@ -300,6 +303,73 @@ def check_word(engine: Engine, files: Path) -> str:
     return f"{target.stat().st_size} bytes"
 
 
+def check_more_exports(engine: Engine, files: Path) -> str:
+    """Excel (xlsxwriter), PowerPoint (python-pptx and its template), web page, Markdown, TIFF and SVG."""
+    doc = open_new(engine, files / "More.pdf")
+    made = {
+        "table.xlsx": ("tools.exportExcel", b"PK"),
+        "slides.pptx": ("tools.exportPowerPoint", b"PK"),
+        "page.html": ("tools.exportHtml", b"<!DOCTYPE html>"),
+        "page.md": ("tools.exportMarkdown", None),
+        "pages.tif": ("tools.exportTiff", None),
+    }
+    for name, (method, head) in made.items():
+        engine.call(method, doc=doc, path=str(files / name), pages=["p1"])
+        data = (files / name).read_bytes()
+        expect(data and (head is None or data.startswith(head)), f"{method}: {name}")
+    expect((files / "pages.tif").read_bytes()[:2] in (b"II", b"MM"), "TIFF file")
+    expect("folio" in (files / "page.md").read_text(encoding="utf-8").lower(), "Markdown text")
+    drawings = files / "drawings"
+    drawings.mkdir()
+    engine.call("tools.exportImages", doc=doc, dir=str(drawings), pages=["p1"], format="svg")
+    svg = list(drawings.glob("*.svg"))
+    expect(len(svg) == 1 and b"<svg" in svg[0].read_bytes()[:400], "SVG drawing")
+    engine.call("doc.close", doc=doc)
+    return "xlsx, pptx, html, md, tif, svg"
+
+
+def check_convert_on_open(engine: Engine, files: Path) -> str:
+    """Documents that the engine turns into PDF when opening them: text, SVG, FictionBook and a comic."""
+    import pymupdf
+
+    page = pymupdf.open()
+    page.new_page(width=200, height=200).insert_text((20, 40), "Molino", fontsize=20)
+    png = page[0].get_pixmap(dpi=36).tobytes("png")
+    page.close()
+    sources = {
+        "notes.txt": "Molino\nSecond line\n".encode("utf-8"),
+        "drawing.svg": b'<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="#c4505a"/></svg>',
+        "book.fb2": (
+            '<?xml version="1.0" encoding="utf-8"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">'
+            "<body><section><title><p>Molino</p></title><p>Once upon a time.</p></section></body></FictionBook>"
+        ).encode("utf-8"),
+    }
+    with zipfile.ZipFile(files / "comic.cbz", "w") as comic:
+        comic.writestr("001.png", png)
+        comic.writestr("002.png", png)
+    for name, data in sources.items():
+        (files / name).write_bytes(data)
+    pages = {}
+    for name in (*sources, "comic.cbz"):
+        opened, _ = engine.call("doc.open", path=str(files / name))
+        pages[name] = len(opened["pages"])
+        expect(pages[name] >= 1, f"{name} opened as a PDF")
+        engine.call("doc.close", doc=opened["doc"])
+    expect(pages["comic.cbz"] == 2, "a page for each picture of the comic")
+    # AVIF and JPEG 2000, read by Pillow with its own libraries (libavif, OpenJPEG).
+    from PIL import Image
+
+    pictures = []
+    for name, fmt in (("photo.avif", "AVIF"), ("photo.jp2", "JPEG2000")):
+        Image.new("RGB", (64, 48), (196, 80, 90)).save(files / name, format=fmt)
+        pictures.append(str(files / name))
+    made, _ = engine.call("doc.fromImages", paths=pictures)
+    expect(len(made["pages"]) == 2, "AVIF and JPEG 2000 pictures")
+    engine.call("doc.close", doc=made["doc"])
+    pages["avif + jp2"] = 2
+    return ", ".join(f"{name} {count} p." for name, count in pages.items())
+
+
 def check_ocr(engine: Engine, files: Path) -> str:
     status, _ = engine.call("tools.ocrStatus")
     expect(status.get("available") and {"spa", "eng"} <= set(status.get("languages", [])), "OCR language data")
@@ -488,7 +558,16 @@ def check_office(root: Path, version: str) -> Callable[[Engine, Path], str]:
             expect(exported["size"] == pdf.stat().st_size > 0, f"{dest.name} exported to PDF")
             for doc in (made["doc"], opened["doc"]):
                 engine.call("office.close", doc=doc)
-        return f"piece {version}: font index; .docx, .xlsx and .pptx saved, opened and exported to PDF"
+        # Markdown: opened with its format (markdown-it and python-docx) and saved back as Markdown.
+        notes = files / "Notes.md"
+        notes.write_text("# Title\n\nSome **bold** text.\n\n- one\n- two\n", encoding="utf-8")
+        opened, canvas = engine.call("office.open", path=str(notes))
+        expect(canvas.startswith(b"DOCY"), "Notes.md opened")
+        engine.call("office.save", doc=opened["doc"], path=str(notes), force=True)
+        engine.call("office.close", doc=opened["doc"])
+        back = notes.read_text(encoding="utf-8")
+        expect("# Title" in back and "**bold**" in back and "- one" in back, f"Notes.md saved as Markdown ({back[:200]!r})")
+        return f"piece {version}: font index; .docx, .xlsx and .pptx saved, opened and exported to PDF; Markdown opened and saved"
 
     return run
 
@@ -882,6 +961,8 @@ def main() -> int:
             ("open, edit and save", check_open_edit_save),
             ("export text and split pages", check_export_split),
             ("export to Word (own sandboxed process)", check_word),
+            ("export to Excel, PowerPoint, web page, Markdown, TIFF and SVG", check_more_exports),
+            ("open text, SVG, e-books, comics (own sandboxed process), AVIF and JPEG 2000 as PDF", check_convert_on_open),
             ("OCR (Tesseract)", check_ocr),
             ("password protection", check_protect),
             ("redaction", check_redaction),

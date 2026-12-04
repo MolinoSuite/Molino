@@ -27,6 +27,7 @@ cd "$root/engine"
   --collect-data certifi \
   --collect-submodules pdf2docx \
   --collect-data docx \
+  --collect-data pptx \
   --collect-binaries llama_cpp \
   --collect-binaries onnxruntime \
   --exclude-module llama_cpp.server \

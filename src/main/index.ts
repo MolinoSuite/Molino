@@ -15,7 +15,7 @@ import { bundledPieceDir, OfficePiece } from './office'
 import type { HomeApp } from '@shared/home'
 import type { OfficeKind } from '@shared/officeui'
 import { findTheme } from '@shared/officeThemes'
-import { requestedApp } from './officeapps'
+import { type MolinoApp, requestedApp } from './officeapps'
 import { isOfficeFile, OfficeWindows } from './officewin'
 import { isStoreApp, storeAppUserModelId, storeDataDir, SUITE_FAMILY } from './appx'
 import { productName } from './edition'
@@ -214,7 +214,8 @@ async function route(argv: string[], cwd: string): Promise<void> {
     return
   }
   const wanted = requestedApp(argv)
-  const files = [...filesFromArgs(argv, cwd), ...filesFromArgs(argv, cwd, true)]
+  // Sin repetir los que abren las dos (.txt, .epub, .fb2: en Molino PDF y en Documentos).
+  const files = [...new Set([...filesFromArgs(argv, cwd), ...filesFromArgs(argv, cwd, true)])]
   // El menú del botón derecho del Explorador o del gestor de archivos (explorer.ts): en Molino PDF.
   const action = requestedAction(argv)
   if (action && files.length > 0) {
@@ -226,7 +227,7 @@ async function route(argv: string[], cwd: string): Promise<void> {
   else if (wanted === 'pdf') showPdfWindow()
   else if (wanted && files.length === 0) await showOfficeApp(wanted)
   else if (!wanted && files.length === 0) showPdfWindow()
-  if (files.length > 0) await openPaths(files)
+  if (files.length > 0) await openPaths(files, wanted)
 }
 
 /** ¿Trae este Molino las apps de oficina? Molino PDF no: dice que las trae Molino Suite y ofrece verla en la Store. */
@@ -253,10 +254,17 @@ async function showOfficeApp(kind: OfficeKind): Promise<void> {
   if (await officeReady()) officeWindows?.showApp(kind)
 }
 
-/** Abre archivos, cada uno en su app: PDF e imágenes en Molino PDF; los de oficina, en la suya. */
-async function openPaths(paths: string[]): Promise<void> {
-  const pdf = paths.filter(isOpenable)
-  const office = paths.filter(isOfficeFile)
+/**
+ * Abre archivos, cada uno en su app: PDF, imágenes y lo que se convierte a PDF,
+ * en Molino PDF; los de oficina, en la suya. Lo que abren las dos (.txt, .epub,
+ * .fb2) va a Documentos, salvo que se pida Molino PDF («Abrir con», su entrada
+ * del menú Inicio) o que este Molino no traiga Documentos (Molino PDF suelto).
+ */
+async function openPaths(paths: string[], wanted: MolinoApp | null = null): Promise<void> {
+  const suite = officePiece?.available ?? false
+  const toOffice = (path: string): boolean => isOfficeFile(path) && !(isOpenable(path) && (wanted === 'pdf' || !suite))
+  const office = paths.filter(toOffice)
+  const pdf = paths.filter((path) => !toOffice(path) && isOpenable(path))
   if (pdf.length > 0) {
     showPdfWindow()
     void bridge?.openFromSystem(pdf)

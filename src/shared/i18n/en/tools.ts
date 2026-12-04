@@ -22,6 +22,33 @@ export const tools: typeof source = {
     card: 'Extracts all the text to a .txt file.',
     busy: 'Exporting to text'
   },
+  odt: {
+    title: 'Convert to OpenDocument',
+    card: 'Turns the content into an editable .odt document.',
+    busy: 'Converting to OpenDocument'
+  },
+  excel: {
+    title: 'Export tables to Excel',
+    card: 'Each table in the document on a sheet of an .xlsx workbook.',
+    busy: 'Exporting to Excel',
+    noTables: 'No tables were found: the workbook has the text, one line per row.',
+    truncated: 'The document has too many tables to fit: the first ones were exported.'
+  },
+  powerpoint: {
+    title: 'Export to PowerPoint',
+    card: 'One slide per page, with its text in the notes.',
+    busy: 'Exporting to PowerPoint'
+  },
+  html: {
+    title: 'Export as web page',
+    card: 'Headings, lists, tables, links and images in an .html file.',
+    busy: 'Exporting as web page'
+  },
+  markdown: {
+    title: 'Export to Markdown',
+    card: 'The text with its headings, lists, tables and links in an .md file.',
+    busy: 'Exporting to Markdown'
+  },
   unprotect: {
     title: 'Remove protection',
     card: 'Saves the document without a password or restrictions.',
@@ -165,8 +192,9 @@ export const tools: typeof source = {
   },
   images: {
     title: 'Convert to images',
-    card: 'One PNG or JPEG image for each page.',
+    card: 'One PNG, JPEG or SVG image per page, or one TIFF with them all.',
     run: 'Choose folder and export',
+    runTiff: 'Choose file and export',
     busy: 'Exporting images',
     saved: { one: 'Saved {n} image', other: 'Saved {n} images' },
     savedReduced: {
@@ -174,6 +202,11 @@ export const tools: typeof source = {
       other: 'Saved {n} images ({reduced} at a lower resolution because of their size)'
     },
     format: 'Format',
+    tiffHint: 'A single TIFF file with all the pages.',
+    svgHint: 'Vector drawings: they stay sharp at any size. Text is turned into outlines.',
+    color: 'Color',
+    colors: { color: 'Color', gray: 'Grayscale', bw: 'Black and white' },
+    savedTiff: 'The TIFF was saved',
     resolution: 'Resolution',
     screen: 'Screen',
     normal: 'Normal',
@@ -181,6 +214,10 @@ export const tools: typeof source = {
     count: {
       one: 'One image will be created for the page.',
       other: 'One image will be created for each of the {n} pages.'
+    },
+    countTiff: {
+      one: 'The TIFF will have one page.',
+      other: 'The TIFF will have {n} pages.'
     }
   },
   watermark: {

@@ -4,15 +4,20 @@ import {
   Crop,
   Droplets,
   EyeOff,
+  FileCode,
   FileImage,
+  FilePen,
+  FileSpreadsheet,
   FileText,
   FileType,
+  Globe,
   Hash,
   Layers,
   Lock,
   LockOpen,
   Minimize2,
   PanelTop,
+  Presentation,
   ScanText,
   Search,
   ShieldCheck,
@@ -23,6 +28,7 @@ import {
   UserSearch
 } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
+import type { ExportKind } from '@shared/api'
 import type { MutationResult, Rect, TextStyle } from '@shared/types'
 import { type CustomDialogProps, registerDialog } from '@/components/Dialogs'
 import { ActionButton, ToolButton } from '@/components/Toolbar'
@@ -33,6 +39,7 @@ import { runBusy } from '@/lib/busy'
 import { formatBytes } from '@/lib/util'
 import { exportDocAs, mutate, setTool, toastError } from '@/state/actions'
 import { type DocView, useApp } from '@/state/app'
+import { useOffice } from '@/state/office'
 import type { LayerProps } from '@/viewer/ModeLayers'
 import { readSelection } from '../annotate/selection'
 import { ColorButton, NumberField, SubBar, SubLabel } from '../common/controls'
@@ -57,7 +64,9 @@ function Card({ icon, title, text, onClick, disabled }: { icon: ReactNode; title
 }
 
 export function ToolsStage({ doc }: { doc: DocView }) {
-  const exportAs = (kind: 'text' | 'word', title: string): Promise<void> => exportDocAs(doc.id, kind, title)
+  const exportAs = (kind: Exclude<ExportKind, 'optimize' | 'images'>, title: string): Promise<void> => exportDocAs(doc.id, kind, title)
+  // A OpenDocument: con el conversor de Documentos, que solo trae Molino Suite.
+  const suite = useOffice((s) => s.status?.available ?? false)
   const protectedNow = doc.state.protection === 'protected'
   return (
     <div className="tools-page">
@@ -101,6 +110,26 @@ export function ToolsStage({ doc }: { doc: DocView }) {
             <Card icon={<Minimize2 size={18} />} title={L.tools.optimize.title} text={L.tools.optimize.card} onClick={() => open('optimize', doc.id)} />
             <Card icon={<FileImage size={18} />} title={L.tools.images.title} text={L.tools.images.card} onClick={() => open('images', doc.id)} />
             <Card icon={<FileType size={18} />} title={L.tools.word.title} text={L.tools.word.card} onClick={() => void exportAs('word', L.tools.word.busy)} />
+            {suite && <Card icon={<FilePen size={18} />} title={L.tools.odt.title} text={L.tools.odt.card} onClick={() => void exportAs('odt', L.tools.odt.busy)} />}
+            <Card
+              icon={<FileSpreadsheet size={18} />}
+              title={L.tools.excel.title}
+              text={L.tools.excel.card}
+              onClick={() => void exportAs('excel', L.tools.excel.busy)}
+            />
+            <Card
+              icon={<Presentation size={18} />}
+              title={L.tools.powerpoint.title}
+              text={L.tools.powerpoint.card}
+              onClick={() => void exportAs('powerpoint', L.tools.powerpoint.busy)}
+            />
+            <Card icon={<Globe size={18} />} title={L.tools.html.title} text={L.tools.html.card} onClick={() => void exportAs('html', L.tools.html.busy)} />
+            <Card
+              icon={<FileCode size={18} />}
+              title={L.tools.markdown.title}
+              text={L.tools.markdown.card}
+              onClick={() => void exportAs('markdown', L.tools.markdown.busy)}
+            />
             <Card icon={<FileText size={18} />} title={L.tools.text.title} text={L.tools.text.card} onClick={() => void exportAs('text', L.tools.text.busy)} />
             <Card icon={<Crop size={18} />} title={L.tools.crop.title} text={L.tools.crop.card} onClick={() => setTool(doc.id, 'crop')} />
           </div>
@@ -561,21 +590,30 @@ function OptimizeDialog({ doc: docId }: CustomDialogProps) {
 function ImagesDialog({ doc: docId }: CustomDialogProps) {
   const close = useApp((s) => s.closeDialog)
   const doc = useDoc(docId)
-  const [format, setFormat] = useState<'png' | 'jpeg'>('png')
+  const [format, setFormat] = useState<'png' | 'jpeg' | 'tiff' | 'svg'>('png')
   const [dpi, setDpi] = useState(150)
+  const [color, setColor] = useState<'color' | 'gray' | 'bw'>('color')
   const [range, setRange] = useState<PageRange>(ALL_PAGES)
   if (!doc) return null
   const pages = rangePages(doc, range)
   const run = async (): Promise<void> => {
     if (!pages) return
     close()
+    if (format === 'tiff') {
+      // Un solo TIFF con todas las páginas: se elige el archivo, no una carpeta.
+      const options = range.mode === 'all' ? { dpi, color } : { dpi, color, pages }
+      await exportDocAs(doc.id, 'tiff', L.tools.images.busy, options)
+      return
+    }
     const title = L.tools.images.busy
     const tracker = trackProgress((info) =>
       useApp.getState().setBusy({ title, message: info.message, progress: info.total ? info.done / info.total : null })
     )
     try {
       useApp.getState().setBusy({ title, message: '', progress: null })
-      const options = range.mode === 'all' ? { format, dpi } : { format, dpi, pages }
+      // SVG es vectorial: sin resolución.
+      const base = format === 'svg' ? { format } : { format, dpi }
+      const options = range.mode === 'all' ? base : { ...base, pages }
       const outcome = unwrap(await window.molino.files.exportAs(doc.id, 'images', options, tracker.callId))
       if (outcome.done) {
         // Las páginas muy grandes se exportan a menos resolución para no agotar la memoria.
@@ -593,32 +631,52 @@ function ImagesDialog({ doc: docId }: CustomDialogProps) {
     }
   }
   return (
-    <Dialog title={L.tools.images.title} onClose={close} footer={<Footer onRun={() => void run()} label={L.tools.images.run} disabled={!pages} />}>
+    <Dialog title={L.tools.images.title} onClose={close} footer={<Footer onRun={() => void run()} label={format === 'tiff' ? L.tools.images.runTiff : L.tools.images.run} disabled={!pages} />}>
       <div className="row">
         <span className="grow">{L.tools.images.format}</span>
         <Segmented
           value={format}
           options={[
             { value: 'png', label: 'PNG' },
-            { value: 'jpeg', label: 'JPEG' }
+            { value: 'jpeg', label: 'JPEG' },
+            { value: 'tiff', label: 'TIFF' },
+            { value: 'svg', label: 'SVG' }
           ]}
           onChange={setFormat}
         />
       </div>
-      <div className="row">
-        <span className="grow">{L.tools.images.resolution}</span>
-        <Segmented
-          value={String(dpi)}
-          options={[
-            { value: '96', label: L.tools.images.screen },
-            { value: '150', label: L.tools.images.normal },
-            { value: '300', label: L.tools.images.print }
-          ]}
-          onChange={(value) => setDpi(Number(value))}
-        />
-      </div>
+      {format === 'tiff' && <span className="hint">{L.tools.images.tiffHint}</span>}
+      {format === 'svg' && <span className="hint">{L.tools.images.svgHint}</span>}
+      {format !== 'svg' && (
+        <div className="row">
+          <span className="grow">{L.tools.images.resolution}</span>
+          <Segmented
+            value={String(dpi)}
+            options={[
+              { value: '96', label: L.tools.images.screen },
+              { value: '150', label: L.tools.images.normal },
+              { value: '300', label: L.tools.images.print }
+            ]}
+            onChange={(value) => setDpi(Number(value))}
+          />
+        </div>
+      )}
+      {format === 'tiff' && (
+        <div className="row">
+          <span className="grow">{L.tools.images.color}</span>
+          <Segmented
+            value={color}
+            options={[
+              { value: 'color', label: L.tools.images.colors.color },
+              { value: 'gray', label: L.tools.images.colors.gray },
+              { value: 'bw', label: L.tools.images.colors.bw }
+            ]}
+            onChange={setColor}
+          />
+        </div>
+      )}
       <PageRangeField doc={doc} value={range} onChange={setRange} />
-      <p>{plural(L.tools.images.count, pages?.length ?? 0)}</p>
+      <p>{plural(format === 'tiff' ? L.tools.images.countTiff : L.tools.images.count, pages?.length ?? 0)}</p>
     </Dialog>
   )
 }

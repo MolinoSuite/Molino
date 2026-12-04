@@ -21,6 +21,33 @@ export const tools = {
     card: 'Extrae todo el texto a un archivo .txt.',
     busy: 'Exportando a texto'
   },
+  odt: {
+    title: 'Exportar a OpenDocument',
+    card: 'Convierte el contenido a un documento .odt editable.',
+    busy: 'Exportando a OpenDocument'
+  },
+  excel: {
+    title: 'Exportar tablas a Excel',
+    card: 'Cada tabla del documento en una hoja de un libro .xlsx.',
+    busy: 'Exportando a Excel',
+    noTables: 'No se encontraron tablas: el libro lleva el texto, una línea por fila.',
+    truncated: 'El documento tiene tantas tablas que no caben todas: se han exportado las primeras.'
+  },
+  powerpoint: {
+    title: 'Exportar a PowerPoint',
+    card: 'Una diapositiva por página, con su texto en las notas.',
+    busy: 'Exportando a PowerPoint'
+  },
+  html: {
+    title: 'Exportar como página web',
+    card: 'Títulos, listas, tablas, enlaces e imágenes en un archivo .html.',
+    busy: 'Exportando como página web'
+  },
+  markdown: {
+    title: 'Exportar a Markdown',
+    card: 'El texto con sus títulos, listas, tablas y enlaces en un archivo .md.',
+    busy: 'Exportando a Markdown'
+  },
   unprotect: {
     title: 'Quitar protección',
     card: 'Guarda el documento sin contraseña ni restricciones.',
@@ -164,8 +191,9 @@ export const tools = {
   },
   images: {
     title: 'Exportar a imágenes',
-    card: 'Una imagen PNG o JPEG por cada página.',
+    card: 'Una imagen PNG, JPEG o SVG por página, o un TIFF con todas.',
     run: 'Elegir carpeta y exportar',
+    runTiff: 'Elegir archivo y exportar',
     busy: 'Exportando imágenes',
     saved: { one: 'Se han guardado {n} imágenes', other: 'Se han guardado {n} imágenes' },
     savedReduced: {
@@ -173,6 +201,11 @@ export const tools = {
       other: 'Se han guardado {n} imágenes ({reduced} a menor resolución por su tamaño)'
     },
     format: 'Formato',
+    tiffHint: 'Un solo archivo TIFF con todas las páginas.',
+    svgHint: 'Dibujos vectoriales: se ven nítidos a cualquier tamaño. El texto va como trazos.',
+    color: 'Color',
+    colors: { color: 'Color', gray: 'Grises', bw: 'Blanco y negro' },
+    savedTiff: 'Se ha guardado el TIFF',
     resolution: 'Resolución',
     screen: 'Pantalla',
     normal: 'Normal',
@@ -180,6 +213,10 @@ export const tools = {
     count: {
       one: 'Se creará una imagen de la página.',
       other: 'Se creará una imagen por cada una de las {n} páginas.'
+    },
+    countTiff: {
+      one: 'El TIFF tendrá una página.',
+      other: 'El TIFF tendrá {n} páginas.'
     }
   },
   watermark: {

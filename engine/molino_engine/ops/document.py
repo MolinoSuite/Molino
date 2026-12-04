@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import re
 import secrets
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pymupdf
 
+from .. import documents
 from ..errors import EngineError
 from ..geometry import Geom
 from ..i18n import _
@@ -86,22 +88,102 @@ class OpenParams(Params):
     password: Secret | None = None
 
 
+# Lo mas que puede ocupar el PDF que sale de un DjVu (lo escribe x2t).
+MAX_DJVU_PDF = 1024**3
+
+
+def _document_to_pdf(ctx: Ctx, local: Path, kind: str) -> bytes:
+    """Un documento de los que lee MuPDF (documents.py), ya comprobado, como PDF."""
+    message = _("Convirtiendo el documento a PDF…")
+    ctx.progress(0, 0, message)
+    # En un proceso aparte, con tiempo y memoria limitados (convertworker.py).
+    return documents.convert(ctx.engine.host, ctx.engine.work_root, local, kind, ctx.check_cancel)
+
+
+def _djvu_to_pdf(ctx: Ctx, local: Path) -> bytes:
+    """Un DjVu como PDF, con x2t (el conversor de Documentos): solo con Molino Suite.
+
+    Como cualquier conversion de x2t (ops/office.py): en una carpeta ``o…`` del
+    motor con su tarea, y lanzado por el intermediario dentro del contenedor.
+    """
+    from . import office as office_ops  # tarde: solo hace falta con DjVu
+    from .. import office, x2tformat
+
+    try:
+        piece = office_ops._piece(ctx)
+    except EngineError as exc:
+        if exc.code == "unsupported":
+            raise EngineError("unsupported", _("Para abrir archivos DjVu hace falta Molino Suite.")) from None
+        raise
+    _doc_id, folder = office_ops._new_folder(ctx)
+    try:
+        source = folder / "source.djvu"
+        shutil.copyfile(local, source)
+        # x2t mira antes si lleva un zip (un libro detras, por ejemplo): que lea un DjVu (x2tformat.py).
+        if not x2tformat.reads_as_named(source, ".djvu", "djvu"):
+            raise EngineError("invalid_file", _("El archivo está dañado o no es del tipo que indica su nombre."))
+        out = folder / "salida.pdf"
+        ctx.progress(0, 0, _("Convirtiendo el documento a PDF…"))
+        try:
+            office_ops._convert(ctx, piece, folder, {"m_sFileFrom": source, "m_sFileTo": out, "m_nFormatTo": office.PDF})
+        except EngineError as exc:
+            if exc.code == "conversion_failed":
+                raise EngineError("invalid_file", _("El archivo está dañado o no se puede leer.")) from None
+            raise
+        if not out.is_file() or not 0 < out.stat().st_size <= MAX_DJVU_PDF:
+            raise EngineError("invalid_file", _("El archivo está dañado o no se puede leer."))
+        office.clean_pdf(out)  # como todo PDF que escribe x2t
+        data = out.read_bytes()
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    if not data.startswith(b"%PDF-"):
+        raise EngineError("invalid_file", _("El archivo está dañado o no se puede leer."))
+    return data
+
+
 @method("doc.open", OpenParams)
 def doc_open(ctx: Ctx, p: OpenParams) -> dict[str, Any]:
+    return _open(ctx, p.path, p.password, djvu=False)
+
+
+class OpenDjvuParams(Params):
+    path: PathStr
+
+
+@method("doc.openDjvu", OpenDjvuParams)
+def doc_open_djvu(ctx: Ctx, p: OpenDjvuParams) -> dict[str, Any]:
+    """Abre un DjVu convertido a PDF. Aparte de ``doc.open``: solo esta puede
+    pedir al intermediario que lance x2t (abrir un PDF, lo mas expuesto a
+    archivos hechos para atacar, no gana ese permiso; broker.py)."""
+    return _open(ctx, p.path, None, djvu=True)
+
+
+def _open(ctx: Ctx, path: str, password: str | None, *, djvu: bool) -> dict[str, Any]:
     engine = ctx.engine
     # Copia privada del archivo del usuario (host.fetch valida la ruta): el
     # motor solo trabaja sobre ella y, aislado, es lo unico que puede leer.
     local = engine.work_root / f"entrada-{secrets.token_hex(8)}"
     try:
-        fetched = engine.host.fetch(p.path, local)
+        fetched = engine.host.fetch(path, local)
         # Por contenido y antes de que MuPDF lo vea: lo que no empieza como un
         # PDF ni es una imagen admitida no llega a ningun analizador (A05:2025).
         kind = sniff(local)
-        if kind == "pdf":
-            session = DocSession.from_fetched(engine.work_root, local, fetched, p.password, engine.host)
+        name = Path(fetched.name).stem + ".pdf"
+        document = documents.document_kind(fetched.name) if kind == "unknown" else None
+        if djvu:
+            # Solo DjVu, comprobado por su contenido.
+            if document != "djvu":
+                raise EngineError("invalid_file", _("El archivo está dañado o no es del tipo que indica su nombre."))
+            documents.check_document(local, document)
+            session = DocSession.from_bytes(engine.work_root, _djvu_to_pdf(ctx, local), name, engine.host)
+        elif kind == "pdf":
+            session = DocSession.from_fetched(engine.work_root, local, fetched, password, engine.host)
         elif kind == "image":
-            name = Path(fetched.name).stem + ".pdf"
             session = DocSession.from_bytes(engine.work_root, images_to_pdf([local]), name, engine.host)
+        elif document is not None and document != "djvu":
+            # XPS, libros, comics, SVG o texto: un PDF nuevo, sin archivo propio (como las imagenes).
+            documents.check_document(local, document)
+            session = DocSession.from_bytes(engine.work_root, _document_to_pdf(ctx, local, document), name, engine.host)
         else:
             raise EngineError("invalid_file", _("Este tipo de archivo no es compatible. Abre un PDF o una imagen."))
     finally:

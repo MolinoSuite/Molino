@@ -12,6 +12,8 @@ import { fmt, initLang, L, lang } from './i18n'
 import { initLog, log, quietLog } from './log'
 import { bundledPieceDir, OfficePiece } from './office'
 import { configureOffice } from './officeconfig'
+import { officeKindOf } from './officeapps'
+import { DJVU_EXTENSIONS, IMAGE_EXTENSIONS, PDF_DOCUMENT_EXTENSIONS } from './formats'
 import { defaultPrinter, PrintService } from './print'
 import { serveApp } from './security'
 import { Store } from './store'
@@ -160,9 +162,30 @@ function readLine(): Promise<string> {
 
 // ------------------------------------------------------------- la sesión
 
-// Los que abre el motor de oficina (engine/molino_engine/office.py, OPEN_FORMATS).
-const OFFICE = new Set(['.docx', '.doc', '.odt', '.rtf', '.xlsx', '.xls', '.ods', '.csv', '.pptx', '.ppt', '.odp'])
-const IMAGES = new Set(['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.tif', '.tiff', '.webp'])
+const dotted = (list: string[]): Set<string> => new Set(list.map((e) => `.${e}`))
+const IMAGES = dotted(IMAGE_EXTENSIONS)
+/** Los que el motor de PDF abre convirtiéndolos (engine/molino_engine/documents.py); DjVu, con el conversor de Documentos. */
+const PDF_DOCUMENTS = dotted([...PDF_DOCUMENT_EXTENSIONS, ...DJVU_EXTENSIONS])
+const DJVU = dotted(DJVU_EXTENSIONS)
+/**
+ * Un documento que abren los dos motores (.txt, .epub, .fb2): a PDF, y a lo que
+ * sale de un PDF, con el de PDF; a estos, con Documentos, que conserva su texto.
+ */
+const WORD_TARGETS = new Set(['.docx', '.odt', '.rtf', '.txt', '.html', '.md', '.markdown', '.epub'])
+/** Lo que se saca de un PDF: extensión → operación del motor (y si admite --paginas). Las imágenes, aparte. */
+const PDF_EXPORTS: Record<string, { method: string; pages: boolean; dpi?: [number, number, number]; suite?: boolean }> = {
+  '.docx': { method: 'tools.exportWord', pages: false },
+  '.odt': { method: 'tools.exportOdt', pages: false, suite: true },
+  '.txt': { method: 'tools.exportText', pages: true },
+  '.xlsx': { method: 'tools.exportExcel', pages: true },
+  '.pptx': { method: 'tools.exportPowerPoint', pages: true, dpi: [200, 72, 300] },
+  '.html': { method: 'tools.exportHtml', pages: true },
+  '.md': { method: 'tools.exportMarkdown', pages: true },
+  '.tif': { method: 'tools.exportTiff', pages: true, dpi: [200, 36, 600] },
+  '.tiff': { method: 'tools.exportTiff', pages: true, dpi: [200, 36, 600] }
+}
+/** Imágenes sueltas, una por página: extensión → formato del motor. */
+const PAGE_IMAGES: Record<string, 'png' | 'jpeg' | 'svg'> = { '.png': 'png', '.jpg': 'jpeg', '.jpeg': 'jpeg', '.svg': 'svg' }
 
 class Session {
   private engine: EngineClient | null = null
@@ -253,6 +276,8 @@ class Session {
   }
 
   async openPdf(path: string): Promise<DocDescriptor> {
+    // Un DjVu lo pasa a PDF x2t, con su propia operación (la única de abrir que puede lanzarlo).
+    if (DJVU.has(extname(path).toLowerCase())) return await this.request<DocDescriptor>('doc.openDjvu', { path })
     try {
       return await this.request<DocDescriptor>('doc.open', { path, ...(this.opt('contrasena') ? { password: this.opt('contrasena') } : {}) })
     } catch (error) {
@@ -382,10 +407,12 @@ const COMMAND_RUNNERS: Record<string, Command> = {
     const from = extname(input).toLowerCase()
     const output = s.output(input)
     const to = extname(output).toLowerCase()
+    const kind = officeKindOf(input)
+    const pdfSource = from === '.pdf' || PDF_DOCUMENTS.has(from)
     if (inputs.every((i) => IMAGES.has(extname(i).toLowerCase())) && to === '.pdf') {
       const doc = await s.request<DocDescriptor>('doc.fromImages', { paths: inputs })
       await s.save(doc, output)
-    } else if (OFFICE.has(from)) {
+    } else if (kind !== null && (!pdfSource || (kind === 'word' && WORD_TARGETS.has(to)))) {
       await s.office()
       const { doc } = await s.request<{ doc: string }>('office.open', { path: input })
       try {
@@ -394,25 +421,36 @@ const COMMAND_RUNNERS: Record<string, Command> = {
       } finally {
         await s.request('office.close', { doc }).catch(() => undefined)
       }
-    } else if (from === '.pdf') {
+    } else if (pdfSource) {
+      // Un PDF, o un documento que el motor convierte al abrirlo (XPS, libros, cómics, SVG, texto, DjVu).
+      const exported = PDF_EXPORTS[to]
+      if (!(to === '.pdf' && from !== '.pdf') && !exported && !PAGE_IMAGES[to]) throw new UsageError(fmt(L.cli.cantConvert, { from, to }))
+      if (DJVU.has(from) || exported?.suite) await s.office() // x2t: DjVu → PDF, Word → ODT
       const doc = await s.openPdf(input)
-      if (to === '.docx') await s.request('tools.exportWord', { doc: doc.doc, path: output })
-      else if (to === '.txt') await s.request('tools.exportText', { doc: doc.doc, path: output })
-      else if (to === '.png' || to === '.jpg' || to === '.jpeg') {
+      if (to === '.pdf') await s.save(doc, output)
+      else if (exported) {
+        await s.request(exported.method, {
+          doc: doc.doc,
+          path: output,
+          ...(exported.dpi ? { dpi: s.number('ppp', ...exported.dpi) } : {}),
+          ...(exported.pages && s.opt('paginas') ? { pages: s.pages(doc) } : {})
+        })
+      } else {
         const folder = dirname(output)
         const before = new Set(readdirSync(folder))
+        const format = PAGE_IMAGES[to]
         await s.request('tools.exportImages', {
           doc: doc.doc,
           dir: folder,
-          format: to === '.png' ? 'png' : 'jpeg',
+          format,
           prefix: parsePath(output).name,
-          dpi: s.number('ppp', 150, 36, 600),
+          ...(format === 'svg' ? {} : { dpi: s.number('ppp', 150, 36, 600) }),
           ...(s.opt('paginas') ? { pages: s.pages(doc) } : {})
         })
         const made = readdirSync(folder).filter((f) => !before.has(f)).length
         out(fmt(L.cli.doneFolder, { count: made, path: folder }))
         return 0
-      } else throw new UsageError(fmt(L.cli.cantConvert, { from, to }))
+      }
     } else throw new UsageError(fmt(L.cli.cantConvert, { from: from || '?', to: to || '?' }))
     out(fmt(L.cli.done, { path: output }))
     return 0
@@ -729,7 +767,10 @@ const COMMAND_RUNNERS: Record<string, Command> = {
   async print(s) {
     const input = s.input()
     let pdf = input
-    if (OFFICE.has(extname(input).toLowerCase())) {
+    const ext = extname(input).toLowerCase()
+    // Lo que convierte el motor de PDF (un .txt, un .epub…) se abre directamente; DjVu, con el conversor de Documentos.
+    if (DJVU.has(ext)) await s.office()
+    if (officeKindOf(input) !== null && !PDF_DOCUMENTS.has(ext)) {
       await s.office()
       const { doc } = await s.request<{ doc: string }>('office.open', { path: input })
       pdf = join(app.getPath('temp'), `molino-imprimir-${randomBytes(6).toString('hex')}.pdf`)

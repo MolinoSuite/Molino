@@ -1,4 +1,4 @@
-import type { BlankOptions, ImagesOptions, OpenOutcome } from '@shared/api'
+import type { BlankOptions, ExportKind, ImagesOptions, OpenOutcome } from '@shared/api'
 import { printDoc } from './print'
 import type { DocDescriptor, FontFamily, MutationResult } from '@shared/types'
 import { L, fmt } from '@/i18n'
@@ -124,13 +124,23 @@ export function handleOutcomes(outcomes: OpenOutcome[]): void {
   void refreshRecent()
 }
 
-/** Guarda el documento como Word o texto (eligiendo dónde), con el aviso de «trabajando» y su avance. */
-export async function exportDocAs(doc: string, kind: 'text' | 'word', title: string): Promise<void> {
+/**
+ * Guarda el documento en otro formato (Word, OpenDocument, Excel, PowerPoint,
+ * página web, Markdown, texto o TIFF), eligiendo dónde, con el aviso de
+ * «trabajando» y su avance.
+ */
+export async function exportDocAs(doc: string, kind: Exclude<ExportKind, 'optimize' | 'images'>, title: string, options: Record<string, unknown> = {}): Promise<void> {
   const tracker = trackProgress((info) => app().setBusy({ title, message: info.message, progress: info.total ? info.done / info.total : null }))
   try {
     app().setBusy({ title, message: '', progress: null })
-    const outcome = unwrap(await window.molino.files.exportAs(doc, kind, {}, tracker.callId))
-    if (outcome.done) app().toast('success', L.tools.exported)
+    const outcome = unwrap(await window.molino.files.exportAs(doc, kind, options, tracker.callId))
+    if (!outcome.done) return
+    // Excel: sin tablas lleva el texto; con demasiadas, solo las primeras. Se dice.
+    const detail = outcome.detail as { tables?: unknown; truncated?: unknown } | undefined
+    if (kind === 'excel' && detail?.truncated === true) app().toast('warning', L.tools.excel.truncated)
+    else if (kind === 'excel' && detail?.tables === 0) app().toast('info', L.tools.excel.noTables)
+    else if (kind === 'tiff') app().toast('success', L.tools.images.savedTiff)
+    else app().toast('success', L.tools.exported)
   } catch (error) {
     toastError(error)
   } finally {

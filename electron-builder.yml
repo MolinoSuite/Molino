@@ -58,6 +58,11 @@ win:
       name: Molino.PDF
       description: PDF
       role: Editor
+    # Lo que Molino PDF convierte a PDF al abrirlo (src/main/formats.ts): XPS, libros electrónicos y cómics.
+    - ext: [xps, oxps, epub, fb2, mobi, cbz]
+      name: Molino.Documento
+      description: Documento
+      role: Viewer
 
 # Versión de la Microsoft Store (MSIX): npm run dist:store (o, con la app ya
 # compilada, electron-builder --win appx --prepackaged dist\win-unpacked). La

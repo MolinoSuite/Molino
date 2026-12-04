@@ -4,7 +4,7 @@ import { app, BrowserWindow, dialog, ipcMain, type IpcMainEvent, type IpcMainInv
 import type { HomeApp, HomeRecent } from '@shared/home'
 import type { OfficeKind } from '@shared/officeui'
 import { fmt, L, lang, locale } from './i18n'
-import { IMAGE_EXTENSIONS } from './ipc'
+import { DJVU_EXTENSIONS, IMAGE_EXTENSIONS, PDF_DOCUMENT_EXTENSIONS } from './formats'
 import { homeDetails, iconPath, OFFICE_KINDS, officeKindOf, OPENS } from './officeapps'
 import { APP_ORIGIN } from './security'
 import type { Store } from './store'
@@ -197,9 +197,12 @@ export class HomeWindow {
       if (!window) return false
       const available = await this.options.apps()
       const T = L.main.office.filters
-      const pdf = { name: T.pdf, extensions: ['pdf', ...IMAGE_EXTENSIONS] }
+      // Molino PDF abre también imágenes y documentos que convierte a PDF (DjVu, con el conversor de Documentos).
+      const documents = [...PDF_DOCUMENT_EXTENSIONS, ...(available.word ? DJVU_EXTENSIONS : [])]
+      const pdf = { name: T.pdf, extensions: ['pdf', ...IMAGE_EXTENSIONS, ...documents] }
       const office = OFFICE_KINDS.filter((kind) => available[kind]).map((kind) => ({ name: T[kind], extensions: OPENS[kind].map((ext) => ext.slice(1)) }))
-      const filters = raw === 'pdf' ? [pdf] : [{ name: L.main.home.allFiles, extensions: [...pdf.extensions, ...office.flatMap((f) => f.extensions)] }, pdf, ...office]
+      const all = [...new Set([...pdf.extensions, ...office.flatMap((f) => f.extensions)])]
+      const filters = raw === 'pdf' ? [pdf] : [{ name: L.main.home.allFiles, extensions: all }, pdf, ...office]
       const picked = await dialog.showOpenDialog(window, { properties: ['openFile', 'multiSelections'], filters })
       if (picked.canceled || picked.filePaths.length === 0) return false
       await this.options.openFiles(picked.filePaths.slice(0, 20))

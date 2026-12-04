@@ -8,7 +8,8 @@ Usage: molino <command> [files] [options]
 (Spanish and English command names both work: convert = convertir, merge = unir…)
 
 Files
-  convert <input> <output>           Word, Excel, PowerPoint, ODF ↔ PDF; PDF → Word, text or images; images → PDF
+  convert <input> <output>           Word, Excel, PowerPoint, ODF ↔ PDF; PDF → Word, ODT, Excel, PowerPoint,
+                                     HTML, Markdown, text, TIFF, SVG or images; images, XPS, EPUB, DjVu… → PDF
   merge <a.pdf> <b.pdf>… -o <output> Merge several PDFs into one
   extract <pdf> --pages 1-3,5 -o <output>
   split <pdf> -o <folder> [--every N | --ranges 1-3,4-9]

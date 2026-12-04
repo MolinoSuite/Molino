@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import type { OfficeKind } from '@shared/officeui'
 import { edition } from './edition'
-import { MIME_TYPES as MENU_MIME_TYPES } from './linuxMenus'
+import { DEFAULT_MIME_TYPES, DJVU_MIME, MIME_TYPES as OPEN_MIME_TYPES } from './linuxMenus'
 
 /**
  * Linux: las apps de Molino en el escritorio. Sus accesos (.desktop) los pone el
@@ -21,8 +21,11 @@ export function desktopFile(app: LinuxApp | 'home'): string {
   return `molino-suite${suffix[app]}.desktop`
 }
 
-/** Los tipos de archivo de cada app (los mismos que en sus .desktop). */
-export const MIME_TYPES: Record<LinuxApp, string[]> = MENU_MIME_TYPES
+/** Los tipos de archivo que abre cada app (los de sus .desktop); en Molino Suite, Molino PDF también abre DjVu. */
+export const MIME_TYPES: Record<LinuxApp, string[]> = {
+  ...OPEN_MIME_TYPES,
+  pdf: edition === 'pdf' ? OPEN_MIME_TYPES.pdf : [...OPEN_MIME_TYPES.pdf, ...DJVU_MIME]
+}
 
 const XDG_MIME = ['/usr/bin/xdg-mime', '/bin/xdg-mime'].find((path) => existsSync(path)) ?? null
 
@@ -36,13 +39,13 @@ function xdgMime(args: string[]): Promise<string | null> {
 
 /** ¿Abre el sistema ese tipo de archivo con esta app? null si no se puede saber. */
 export async function isDefaultFor(app: LinuxApp): Promise<boolean | null> {
-  const chosen = await xdgMime(['query', 'default', MIME_TYPES[app][0]])
+  const chosen = await xdgMime(['query', 'default', DEFAULT_MIME_TYPES[app][0]])
   if (chosen === null) return null
   return chosen === desktopFile(app)
 }
 
-/** Esta app, la predeterminada de sus tipos de archivo para este usuario. */
+/** Esta app, la predeterminada de sus tipos de archivo para este usuario (no del texto ni de las páginas web: linuxMenus.ts). */
 export async function makeDefaultFor(app: LinuxApp): Promise<boolean> {
-  const result = await xdgMime(['default', desktopFile(app), ...MIME_TYPES[app]])
+  const result = await xdgMime(['default', desktopFile(app), ...DEFAULT_MIME_TYPES[app]])
   return result !== null
 }

@@ -104,6 +104,9 @@ export interface PickedFile {
   data: Uint8Array
 }
 
+/** Lo que exporta «Exportar…» de Molino PDF (ipc.ts, files:exportAs): copia comprimida, imágenes y cada formato. */
+export type ExportKind = 'optimize' | 'images' | 'text' | 'word' | 'odt' | 'excel' | 'powerpoint' | 'html' | 'markdown' | 'tiff'
+
 export interface ExportOutcome {
   /** Falso si el usuario canceló el diálogo. */
   done: boolean
@@ -222,12 +225,7 @@ export interface MolinoApi {
     exportFormData(doc: string, format: 'json' | 'csv'): Promise<Envelope<ExportOutcome>>
     extractPages(doc: string, pages: string[]): Promise<Envelope<ExportOutcome>>
     splitPages(doc: string, options: Record<string, unknown>, callId?: number): Promise<Envelope<ExportOutcome>>
-    exportAs(
-      doc: string,
-      kind: 'optimize' | 'images' | 'text' | 'word',
-      options: Record<string, unknown>,
-      callId?: number
-    ): Promise<Envelope<ExportOutcome>>
+    exportAs(doc: string, kind: ExportKind, options: Record<string, unknown>, callId?: number): Promise<Envelope<ExportOutcome>>
   }
 
   sign: {

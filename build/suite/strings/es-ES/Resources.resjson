@@ -9,5 +9,8 @@
   "SheetsFileType": "Hoja de cálculo",
   "SlidesName": "Molino Presentaciones",
   "SlidesDescription": "Prepara y presenta diapositivas de PowerPoint y OpenDocument.",
-  "SlidesFileType": "Presentación"
+  "SlidesFileType": "Presentación",
+  "XpsFileType": "Documento XPS",
+  "EbookFileType": "Libro electrónico",
+  "DjvuFileType": "Documento DjVu"
 }

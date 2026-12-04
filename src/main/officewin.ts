@@ -14,7 +14,7 @@ import type { OfficeAsk, OfficeMergeMode, OfficeOtherDocument, OfficeTabs } from
 import type { OfficeTheme } from '@shared/officeThemes'
 import { fontAvailable } from '@shared/metricFonts'
 import { installFonts, lookupFont } from './fontcatalog'
-import { appIcon, officeKindOf, OPENS, windowDetails } from './officeapps'
+import { appIcon, officeKindOf, OPENS, TEMPLATE_DOCUMENT, windowDetails } from './officeapps'
 import { cleanFontIndex, fontAllowed, fontKey, ownFontsDir } from './officefonts'
 import { configureOffice } from './officeconfig'
 import { themedTemplate } from './officethemes'
@@ -64,11 +64,37 @@ export function isOfficeFile(path: string): boolean {
   return officeKindOf(path) !== null
 }
 
-// Códigos de formato de x2t con los que el editor pide guardar (ver office.py).
-const SAVE_FORMATS: Record<Kind, Record<number, string>> = {
-  word: { 65: '.docx', 67: '.odt', 68: '.rtf' },
-  cell: { 257: '.xlsx', 259: '.ods', 260: '.csv' },
-  slide: { 129: '.pptx', 131: '.odp' }
+/**
+ * Códigos de formato de x2t con los que el editor pide guardar y las
+ * extensiones de cada uno (ver office.py, SAVE_FORMATS): el CSV también es
+ * .tsv (con tabuladores) y el Markdown, .md o .markdown. Lo que se abre pero
+ * no se escribe (.doc, .html, .epub, .pages, .fodt…) se guarda como .docx,
+ * .xlsx o .pptx («Guardar» pregunta dónde).
+ */
+const SAVE_FORMATS: Record<Kind, Record<number, string[]>> = {
+  word: { 65: ['.docx'], 67: ['.odt'], 68: ['.rtf'], 69: ['.txt'], 75: ['.docm'], 76: ['.dotx'], 77: ['.dotm'], 79: ['.ott'], 92: ['.md', '.markdown'] },
+  cell: { 257: ['.xlsx'], 258: ['.xls'], 259: ['.ods'], 260: ['.csv', '.tsv'], 261: ['.xlsm'], 262: ['.xltx'], 263: ['.xltm'], 264: ['.xlsb'], 266: ['.ots'] },
+  slide: { 129: ['.pptx'], 131: ['.odp'], 132: ['.ppsx'], 133: ['.pptm'], 134: ['.ppsm'], 135: ['.potx'], 136: ['.potm'], 138: ['.otp'] }
+}
+/** Los formatos que se guardan con contraseña (los de Office; en el motor, office.ENCRYPTABLE). */
+const ENCRYPTABLE = ['.docx', '.docm', '.dotx', '.dotm', '.xlsx', '.xlsm', '.xltx', '.xltm', '.pptx', '.pptm', '.ppsx', '.ppsm', '.potx', '.potm']
+/** Las extensiones en las que se puede guardar un documento de una app (las de «Guardar como»). */
+function editableSuffixes(kind: Kind): string[] {
+  return Object.values(SAVE_FORMATS[kind]).flat()
+}
+/** La extensión de un código de formato: la del documento si es una de las suyas (.tsv en un CSV), si no, la primera. */
+function suffixOf(kind: Kind, format: number, current: string): string | undefined {
+  const suffixes = SAVE_FORMATS[kind][format]
+  return suffixes ? (suffixes.includes(current) ? current : suffixes[0]) : undefined
+}
+/**
+ * Cómo se pide cada formato al editor para «Guardar como» (asc_DownloadAs,
+ * window.Asc.c_oAscFileType). El .tsv es un CSV (el motor pone el tabulador).
+ */
+const DOWNLOAD_FORMATS: Record<string, string> = {
+  docx: 'DOCX', odt: 'ODT', rtf: 'RTF', txt: 'TXT', docm: 'DOCM', dotx: 'DOTX', dotm: 'DOTM', ott: 'OTT', md: 'MD', markdown: 'MD',
+  xlsx: 'XLSX', xls: 'XLS', ods: 'ODS', csv: 'CSV', tsv: 'CSV', xlsm: 'XLSM', xltx: 'XLTX', xltm: 'XLTM', xlsb: 'XLSB', ots: 'OTS',
+  pptx: 'PPTX', odp: 'ODP', ppsx: 'PPSX', pptm: 'PPTM', ppsm: 'PPSM', potx: 'POTX', potm: 'POTM', otp: 'OTP'
 }
 const DEFAULT_SUFFIX: Record<Kind, string> = { word: '.docx', cell: '.xlsx', slide: '.pptx' }
 /**
@@ -128,7 +154,9 @@ const MERGE_MAX_DATA = 256 * 1024 * 1024
 /** Así empieza una copia del editor: «DOCY;v5;<bytes>;» (el motor la comprueba entera). */
 const EDITOR_COPY = /^DOCY;v\d{1,3};\d{1,10};/
 /** Comparar o combinar con un archivo: los documentos de texto que se pueden elegir. */
-const COMPARE_SUFFIXES = ['.docx', '.doc', '.odt', '.rtf']
+const COMPARE_SUFFIXES = ['.docx', '.docm', '.dotx', '.dotm', '.doc', '.dot', '.odt', '.ott', '.rtf']
+/** Lo que no se abre en Documentos sin el aislamiento del motor (ver ``open``; lo hace cumplir el intermediario, aquí solo se avisa antes). */
+const NEEDS_ISOLATION = new Set(['.html', '.htm', '.epub', '.fb2'])
 
 /**
  * El nombre (sin extensión) de una copia: sin lo que Windows no admite en un
@@ -571,9 +599,17 @@ export class OfficeWindows {
     }
     const kind = officeKindOf(path)
     if (!kind) return false
-    return this.load(kind, basename(path), path, (password) =>
-      this.engine.request<{ doc?: unknown; kind?: unknown }>('office.open', password ? { path, password } : { path }, { priority: 7 })
-    )
+    // Sin el aislamiento del motor (el sistema no dejó crear el contenedor), el
+    // conversor podría pedir a internet o a la red lo que enlace una página web
+    // o un libro: esos no se abren aquí (la página se limpia antes, pero un libro no).
+    const ask = (password?: string): Promise<{ result: { doc?: unknown; kind?: unknown }; binary?: Buffer }> =>
+      this.engine.isolated === false && NEEDS_ISOLATION.has(extname(path).toLowerCase())
+        ? Promise.reject(new EngineError({ code: 'unsupported', message: L.main.office.needsIsolation }))
+        : this.engine.request<{ doc?: unknown; kind?: unknown }>('office.open', password ? { path, password } : { path }, { priority: 7 })
+    // Una plantilla (.dotx, .xltx, .potx, .ott…): un documento nuevo a partir de ella, sin tocar la plantilla.
+    const fromTemplate = TEMPLATE_DOCUMENT[extname(path).toLowerCase()]
+    if (fromTemplate) return this.load(kind, `${parse(path).name}${fromTemplate}`, null, ask)
+    return this.load(kind, basename(path), path, ask)
   }
 
   /** La ventana de una app, delante (sin documentos, con su pantalla de inicio). */
@@ -873,7 +909,8 @@ export class OfficeWindows {
               {
                 doc,
                 name: open.name,
-                ext: (extname(open.name) || DEFAULT_SUFFIX[open.kind]).slice(1).toLowerCase(),
+                // Para el editor, un .markdown es un .md (no conoce la extensión larga).
+                ext: (extname(open.name) || DEFAULT_SUFFIX[open.kind]).slice(1).toLowerCase().replace(/^markdown$/, 'md'),
                 modified: open.modified,
                 hasFile: open.path !== null,
                 missingFonts: open.fontsDismissed ? [] : this.missingFonts(open),
@@ -994,10 +1031,8 @@ export class OfficeWindows {
     open.intent = { kind, at: Date.now() }
     const ext = (extname(open.name).slice(1) || DEFAULT_SUFFIX[open.kind].slice(1)).toLowerCase()
     const fallback = { word: 'DOCX', cell: 'XLSX', slide: 'PPTX' }[open.kind]
-    const format =
-      kind === 'print'
-        ? 'T.PDF'
-        : `({ docx: T.DOCX, odt: T.ODT, rtf: T.RTF, xlsx: T.XLSX, ods: T.ODS, csv: T.CSV, pptx: T.PPTX, odp: T.ODP })[${JSON.stringify(/^[a-z]{3,4}$/.test(ext) ? ext : '')}] || T.${fallback}`
+    const wanted = Object.hasOwn(DOWNLOAD_FORMATS, ext) ? DOWNLOAD_FORMATS[ext] : fallback
+    const format = kind === 'print' ? 'T.PDF' : `T.${wanted} || T.${fallback}`
     try {
       return Boolean(
         await frame.executeJavaScript(
@@ -1374,7 +1409,7 @@ export class OfficeWindows {
         open.locked = Boolean(password)
         let saved = false
         const ext = open.path ? extname(open.path).toLowerCase() : ''
-        if (open.path && ['.docx', '.xlsx', '.pptx'].includes(ext)) {
+        if (open.path && ENCRYPTABLE.includes(ext)) {
           await this.engine.request('office.save', { doc: open.doc, path: open.path }, { priority: 7 })
           saved = true
         }
@@ -1794,8 +1829,10 @@ export class OfficeWindows {
     const saveAs = askedSaveAs || intent === 'saveAs'
     const printing = intent === 'print' && pdf
     const current = open.path ? extname(open.path).toLowerCase() : ''
-    const keeps = Object.values(SAVE_FORMATS[open.kind]).includes(current)
-    const suffix = pdf ? '.pdf' : (SAVE_FORMATS[open.kind][format] ?? (keeps ? current : DEFAULT_SUFFIX[open.kind]))
+    const keeps = editableSuffixes(open.kind).includes(current)
+    // Guardar (sin «como») un documento que se puede escribir en su formato: en el mismo
+    // archivo, aunque el editor siga con el formato con el que se abrió (tras «Guardar como»).
+    const suffix = pdf ? '.pdf' : !saveAs && keeps ? current : (suffixOf(open.kind, format, current) ?? (keeps ? current : DEFAULT_SUFFIX[open.kind]))
     let dest = open.path
     if (printing) {
       // Para imprimir: un PDF temporal, sin preguntar.
@@ -1808,7 +1845,8 @@ export class OfficeWindows {
       const F = L.main.office.formats as Record<string, string>
       const folder = open.path ? dirname(open.path) : app.getPath('documents')
       // Con «Guardar como», los formatos de la app en los que se sigue trabajando (el del documento, el primero).
-      const editable = Object.values(SAVE_FORMATS[open.kind])
+      // (.markdown, solo si es la del documento: es el mismo formato que .md).
+      const editable = editableSuffixes(open.kind).filter((s) => s !== '.markdown' || s === current)
       const choices = exporting ? [suffix] : saveAs ? [suffix, ...editable.filter((s) => s !== suffix)] : [suffix]
       const picked = await dialog.showSaveDialog(win.window, {
         defaultPath: join(folder, `${parse(open.name).name}${suffix}`),

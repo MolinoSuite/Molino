@@ -1,8 +1,9 @@
 import { L } from '@/i18n'
 import { viewerOf } from '@/lib/viewerControl'
-import { closeDoc, imagesToPdf, mergeFiles, newBlank, openWithDialog, redo, saveDoc, saveDocAs, setMode, setTool, undo } from '@/state/actions'
+import { closeDoc, exportDocAs, imagesToPdf, mergeFiles, newBlank, openWithDialog, redo, saveDoc, saveDocAs, setMode, setTool, undo } from '@/state/actions'
 import { type DocView, type Mode, useApp } from '@/state/app'
 import { startFullScreen } from '@/state/fullScreen'
+import { useOffice } from '@/state/office'
 import { printDoc } from '@/state/print'
 import { openSearch } from '@/state/search'
 import { CommandPalette, type PaletteItem } from './CommandPalette'
@@ -131,6 +132,12 @@ export function pdfCommands(doc: DocView | undefined, aiOn: boolean): PdfCommand
     add('t-optimize', X.optimize.title, G.tools, K.optimize, dialog('optimize'))
     add('t-images', X.images.title, G.tools, K.exportImages, dialog('images'))
     add('t-word', X.word.title, G.tools, K.word, go('tools'))
+    // ODT: con el conversor de Documentos, solo en Molino Suite.
+    if (useOffice.getState().status?.available) add('t-odt', X.odt.title, G.tools, K.odt, () => void exportDocAs(id, 'odt', X.odt.busy))
+    add('t-excel', X.excel.title, G.tools, K.excel, () => void exportDocAs(id, 'excel', X.excel.busy))
+    add('t-powerpoint', X.powerpoint.title, G.tools, K.powerpoint, () => void exportDocAs(id, 'powerpoint', X.powerpoint.busy))
+    add('t-html', X.html.title, G.tools, K.html, () => void exportDocAs(id, 'html', X.html.busy))
+    add('t-markdown', X.markdown.title, G.tools, K.markdown, () => void exportDocAs(id, 'markdown', X.markdown.busy))
     add('t-text', X.text.title, G.tools, K.exportText, go('tools'))
     add('t-crop', X.crop.title, G.tools, K.crop, go('tools', 'crop'))
     add('t-watermark', X.watermark.title, G.tools, K.watermark, dialog('watermark'))

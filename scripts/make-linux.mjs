@@ -94,7 +94,7 @@ if (suite) {
 
 // El menú del botón derecho de Archivos, Dolphin, Nemo y Caja (src/main/linuxMenus.ts, que
 // también usa la AppImage): «Molino PDF ▸ Convertir a PDF…», en /usr/share.
-const { fileManagerMenus } = await import(pathToFileURL(join(root, 'src', 'main', 'linuxMenus.ts')).href)
+const { fileManagerMenus, MIME_TYPES } = await import(pathToFileURL(join(root, 'src', 'main', 'linuxMenus.ts')).href)
 const menus = fileManagerMenus({
   id: executableName,
   icon: suite ? 'molino-suite-pdf' : 'molino-pdf',
@@ -147,7 +147,7 @@ const config = {
       ? 'Molino Suite: Molino PDF, Documentos, Hojas y Presentaciones, en tu equipo y sin cuenta.'
       : 'Molino PDF: abre, rellena, firma y edita PDF, en tu equipo y sin cuenta.',
     // La Suite abre «Molino», el inicio común; Molino PDF, el PDF.
-    ...(suite ? { executableArgs: ['--molino-app=home'] } : { mimeTypes: ['application/pdf'] }),
+    ...(suite ? { executableArgs: ['--molino-app=home'] } : { mimeTypes: MIME_TYPES.pdf }),
     desktop: {
       entry: suite
         ? { Name: 'Molino', GenericName: 'Suite ofimática', 'GenericName[en]': 'Office suite', Keywords: 'oficina;documentos;pdf;office;' }

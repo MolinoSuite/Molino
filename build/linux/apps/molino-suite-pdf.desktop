@@ -10,5 +10,5 @@ Icon=molino-pdf
 Terminal=false
 StartupWMClass=molino-suite
 Categories=Office;Viewer;
-MimeType=application/pdf;
+MimeType=application/pdf;application/oxps;application/vnd.ms-xpsdocument;application/epub+zip;application/x-fictionbook+xml;application/x-mobipocket-ebook;application/vnd.comicbook+zip;application/x-cbz;image/vnd.djvu;image/x-djvu;
 Keywords=pdf;firmar;formulario;sign;form;

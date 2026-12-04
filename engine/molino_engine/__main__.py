@@ -9,6 +9,7 @@ Modos (ver broker.py):
 * ``--direct``: el motor sin aislar, en un solo proceso (diagnostico).
 * ``--word-worker``: conversion a Word en un proceso aparte (wordworker.py).
 * ``--scan-worker``: busqueda del papel en fotos, en un proceso aparte (scanworker.py).
+* ``--convert-worker``: XPS, libros, comics, SVG y texto a PDF, en un proceso aparte (convertworker.py).
 * ``--ai-worker``: IA local (modelos de lenguaje y pequenos), en un proceso aparte (aiworker.py).
 * ``--ai-detect``: dice si un texto lleva la marca de agua de la IA de Molino PDF.
 * ``--ai-gpu``: escribe que grafica usaria la IA (proceso aislado de usar y tirar).
@@ -106,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
 
         return exec_main(arguments)
     if not any(a == "--workdir" or a.startswith("--workdir=") for a in arguments) and arguments[:1] not in (
-        ["--word-worker"], ["--scan-worker"], ["--ai-worker"], ["--ai-gpu"], ["--ai-detect"], ["--remove-sandbox"]
+        ["--word-worker"], ["--scan-worker"], ["--convert-worker"], ["--ai-worker"], ["--ai-gpu"], ["--ai-detect"], ["--remove-sandbox"]
     ):
         # El comando molino (alias del paquete): lanzador de la linea de ordenes (cli.py).
         from .cli import main as cli_main
@@ -122,6 +123,11 @@ def main(argv: list[str] | None = None) -> int:
         from .scanworker import main as scan_worker
 
         return scan_worker(arguments[1:])
+    if arguments[:1] == ["--convert-worker"]:
+        # Igual que los anteriores.
+        from .convertworker import main as convert_worker
+
+        return convert_worker(arguments[1:])
     if arguments[:1] == ["--ai-worker"]:
         # La salida estandar se reserva antes de cargar nada: las bibliotecas
         # no pueden escribir en ella.

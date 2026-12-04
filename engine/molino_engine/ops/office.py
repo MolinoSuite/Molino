@@ -29,6 +29,7 @@ import re
 import secrets
 import shutil
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -36,7 +37,7 @@ from xml.parsers.expat import ExpatError
 
 from pydantic import Field, StringConstraints
 
-from .. import docfonts, office, recovery
+from .. import docfonts, htmlfix, markdown, office, recovery, x2tformat
 from ..errors import EngineError, invalid, not_found, unsupported
 from ..i18n import _, language
 from ..models import Params, PathStr
@@ -48,11 +49,14 @@ OfficeDocId = Annotated[str, StringConstraints(pattern=r"^o[0-9a-f]{16}$")]
 # La contrasena de un documento cifrado (como las de Word, Excel y PowerPoint): sin
 # caracteres de control (va en la tarea de x2t) y como mucho 255.
 DocPassword = Annotated[str, StringConstraints(min_length=1, max_length=255, pattern=r"^[^\x00-\x1f\x7f]+$")]
-# Los formatos que se pueden guardar cifrados (los de Office).
-_ENCRYPTABLE = {".docx", ".xlsx", ".pptx"}
-# Firmas de los formatos que se abren: comprimidos (OOXML y ODF), OLE (doc,
-# xls, ppt) y RTF. Lo demas no llega a x2t (A05:2025).
+# Firmas de los formatos que se abren: comprimidos (OOXML, ODF, EPUB y los de
+# Apple), OLE (doc, xls, ppt) y RTF; los de texto y XML se miran aparte
+# (office_open). Lo demas no llega a x2t (A05:2025).
+# Con que se puede comparar o combinar un documento (lo que ofrece la aplicacion).
+COMPARE_SUFFIXES = frozenset({".docx", ".docm", ".dotx", ".dotm", ".doc", ".dot", ".odt", ".ott", ".rtf"})
 _MAGIC = (b"PK\x03\x04", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", b"{\\rtf")
+# Como empieza el formato de trabajo de cada editor (Editor.bin).
+_CANVAS_SIGNATURES = {"word": b"DOCY", "cell": b"XLSY", "slide": b"PPTY"}
 # Imagenes que se pueden anadir a un documento: solo de mapa de bits, por su firma.
 _IMAGES = {
     ".png": (b"\x89PNG\r\n\x1a\n",),
@@ -205,6 +209,9 @@ def _load(
         if not canvas.is_file() or not 0 < canvas.stat().st_size <= office.MAX_CANVAS:
             raise EngineError("conversion_failed", _("No se pudo convertir el documento."))
         data = canvas.read_bytes()
+        # Del editor que se abre: x2t reconoce el formato por el contenido (x2tformat.py).
+        if not data.startswith(_CANVAS_SIGNATURES[kind]):
+            raise EngineError("conversion_failed", _("No se pudo convertir el documento."))
     except BaseException:
         item.remove()
         raise
@@ -331,30 +338,51 @@ def office_open(ctx: Ctx, p: OfficeOpenParams) -> Reply:
     suffix = Path(p.path).suffix.lower()
     if suffix not in office.OPEN_FORMATS:
         raise EngineError("invalid_file", _("Este tipo de archivo no es compatible."))
-    kind = office.OPEN_FORMATS[suffix][0]
+    kind = office.OPEN_FORMATS[suffix]
     doc_id, folder = _new_folder(ctx)
     source = folder / f"source{suffix}"
     extra: dict[str, object] | None = None
+    damaged = _("El archivo está dañado o no es del tipo que indica su nombre.")
     try:
-        fetched = ctx.engine.host.fetch(p.path, source, max_bytes=office.MAX_INPUT)
+        fetched = ctx.engine.host.fetch(p.path, source, max_bytes=office.MAX_TEXT_INPUT if suffix in office.TEXT_SUFFIXES else office.MAX_INPUT)
         with open(source, "rb") as fh:
-            head = fh.read(office.CSV_SAMPLE if suffix == ".csv" else 8)
-        if suffix == ".csv":
-            # Un CSV es texto sin firma: x2t necesita saber su codificacion y su separador.
+            head = fh.read(office.CSV_SAMPLE)
+        if suffix in office.TEXT_SUFFIXES:
+            # Texto sin firma (CSV, texto, Markdown, paginas web): su codificacion, y que sea texto.
             encoding = office.csv_encoding(head)
             try:
-                text = office.csv_text(head, encoding)
+                sample = office.csv_text(head, encoding)
             except ValueError:
-                raise EngineError("invalid_file", _("El archivo está dañado o no es del tipo que indica su nombre.")) from None
-            delimiter = office.csv_delimiter(text, ";" if language() == "es" else ",")
-            extra = {"m_nCsvTxtEncoding": encoding, "m_nCsvDelimiter": delimiter}
+                raise EngineError("invalid_file", damaged) from None
+            if suffix in (".csv", ".tsv") and office.text_looks_like_other_format(sample, head):
+                raise EngineError("invalid_file", damaged)  # x2t lo leeria como otro formato
+            source = _prepare_text(source, suffix, encoding, sample, ctx.check_cancel)
+            if suffix in (".csv", ".tsv"):
+                # x2t necesita saber su codificacion y su separador (en .tsv, el tabulador).
+                delimiter = office.CSV_DELIMITERS["\t"] if suffix == ".tsv" else office.csv_delimiter(sample, ";" if language() == "es" else ",")
+                extra = {"m_nCsvTxtEncoding": encoding, "m_nCsvDelimiter": delimiter}
+        elif suffix in office.XML_SUFFIXES:
+            if not office.looks_xml(head) or not office.xml_root_is(head, suffix) or not office.xml_is_plain(source):
+                raise EngineError("invalid_file", damaged)
+        elif suffix in office.RTF_SUFFIXES:
+            if not head.startswith(b"{\\rtf"):
+                raise EngineError("invalid_file", damaged)
         elif not head.startswith(_MAGIC):
-            raise EngineError("invalid_file", _("El archivo está dañado o no es del tipo que indica su nombre."))
+            raise EngineError("invalid_file", damaged)
+        if suffix in office.HTML_SUFFIXES:
+            if not office.archive_is_safe(source, head):
+                # Lo descomprime x2t: nada que salga de su carpeta ni que llene el disco.
+                raise EngineError("invalid_file", damaged)
+        elif not x2tformat.reads_as_named(source, source.suffix.lower(), kind):
+            # x2t lo reconoce por el contenido: que lea lo que dice el nombre (x2tformat.py),
+            # y que su zip, si lo tiene, sea seguro (office.archive_is_safe).
+            raise EngineError("invalid_file", damaged)
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise
     # Las fuentes que nombra, para avisar de las que no estan en el equipo (la aplicacion las compara con el indice).
-    fonts = office.used_fonts(source, suffix)
+    # Un Markdown no nombra ninguna: las del .docx que hace Molino estan todas.
+    fonts = [] if suffix in office.MARKDOWN_SUFFIXES else office.used_fonts(source, suffix)
     if p.password:
         extra = {**(extra or {}), "m_sPassword": p.password}
     reply = _load(ctx, piece, source, kind, doc_id, folder, extra, name=Path(p.path).name, fonts=fonts, password=p.password)
@@ -363,6 +391,52 @@ def office_open(ctx: Ctx, p: OfficeOpenParams) -> Reply:
     # Descargado de internet: la aplicacion lo abre en vista protegida, hasta que se habilita la edicion.
     reply.result["fromInternet"] = fetched.internet
     return reply
+
+
+def _prepare_text(source: Path, suffix: str, encoding: int, sample: str, check_cancel: Callable[[], None]) -> Path:
+    """Lo que necesita x2t de un texto: una pagina web limpia (htmlfix.py), o un
+    texto o un Markdown ya convertidos a .docx (office.text_to_docx, markdown.py)."""
+    if suffix == ".txt":
+        # x2t no ve el texto: lo leeria como otro formato si lo pareciera (office.py).
+        converted = source.with_name("source.docx")
+        try:
+            office.text_to_docx(office.text_of(source.read_bytes(), encoding), converted, check_cancel)
+        except office.TextTooLarge:
+            converted.unlink(missing_ok=True)
+            raise EngineError("io_error", _("El archivo es demasiado grande."), tooLarge=True) from None
+        except BaseException:
+            converted.unlink(missing_ok=True)
+            raise
+        finally:
+            source.unlink(missing_ok=True)
+        return converted
+    if suffix in office.HTML_SUFFIXES:
+        if source.stat().st_size > office.MAX_HTML:
+            raise EngineError("io_error", _("El archivo es demasiado grande."), tooLarge=True)
+        source.write_bytes(htmlfix.clean(source.read_bytes(), check_cancel))
+        return source
+    if suffix in office.MARKDOWN_SUFFIXES:
+        if source.stat().st_size > office.MAX_MARKDOWN:
+            raise EngineError("io_error", _("El archivo es demasiado grande."), tooLarge=True)
+        text = office.text_of(source.read_bytes(), encoding)
+        converted = source.with_name("source.docx")
+        try:
+            markdown.markdown_to_docx(text, converted, check_cancel)
+        except markdown.MarkdownError as error:
+            converted.unlink(missing_ok=True)
+            raise EngineError("invalid_file", str(error)) from None
+        except EngineError:  # cancelado
+            converted.unlink(missing_ok=True)
+            raise
+        except (ValueError, KeyError, IndexError, RecursionError) as error:
+            # Un Markdown que no se entiende: solo el tipo del fallo (no su contenido) al registro.
+            converted.unlink(missing_ok=True)
+            log.warning("no se pudo convertir el Markdown (%s)", type(error).__name__)
+            raise EngineError("conversion_failed", _("No se pudo convertir el documento.")) from None
+        finally:
+            source.unlink(missing_ok=True)
+        return converted
+    return source
 
 
 class OfficeNewParams(Params):
@@ -588,11 +662,19 @@ def office_save(ctx: Ctx, p: SaveParams) -> dict[str, Any]:
                 _("El archivo ha cambiado en el disco desde que se abrió. ¿Quieres sobrescribirlo?"),
             )
     ctx.progress(0, 0, _("Guardando…"))
-    extra = {"m_nCsvTxtEncoding": office.UTF8, "m_nCsvDelimiter": office.CSV_DELIMITERS[";" if language() == "es" else ","]} if code == office.CSV else None
+    extra: dict[str, object] | None = None
+    if code == office.CSV:
+        separator = "\t" if suffix == ".tsv" else ";" if language() == "es" else ","
+        extra = {"m_nCsvTxtEncoding": office.UTF8, "m_nCsvDelimiter": office.CSV_DELIMITERS[separator]}
+    elif suffix == ".txt":
+        extra = {"m_nCsvTxtEncoding": office.UTF8}
     # Con contrasena, cifrado (los de Office; las copias exportadas, no).
-    if item.password and suffix in _ENCRYPTABLE and not p.export:
+    if item.password and suffix in office.ENCRYPTABLE and not p.export:
         extra = {**(extra or {}), "m_sSavePassword": item.password}
-    out = _export(ctx, piece, item, code, suffix, _options(p.options), extra)
+    if code == office.MARKDOWN:
+        out = _markdown_out(ctx, piece, item)
+    else:
+        out = _export(ctx, piece, item, code, suffix, _options(p.options), extra)
     if suffix in (".pptx", ".ppsx") and not item.password:
         # Los videos y audios de Molino, dentro del archivo (x2t los deja como «maskFile»).
         try:
@@ -611,6 +693,22 @@ def office_save(ctx: Ctx, p: SaveParams) -> dict[str, Any]:
     item.name, item.dirty = Path(dest).name, False
     item.note()
     return {"path": dest, "size": size}
+
+
+def _markdown_out(ctx: Ctx, piece: office.Piece, item: OfficeDoc) -> Path:
+    """El documento en Markdown: x2t lo escribe en .docx y Molino lo pasa a Markdown (markdown.py)."""
+    docx = _export(ctx, piece, item, office.SAVE_FORMATS["word"][".docx"], ".docx", None)
+    out = item.folder / f"salida-{secrets.token_hex(6)}.md"
+    try:
+        text = markdown.docx_to_markdown(docx)
+        out.write_bytes(text.encode("utf-8"))
+    except (ValueError, KeyError, IndexError, zipfile.BadZipFile, ExpatError) as error:
+        out.unlink(missing_ok=True)
+        log.warning("no se pudo escribir el Markdown (%s)", type(error).__name__)
+        raise EngineError("conversion_failed", _("No se pudo convertir el documento.")) from None
+    finally:
+        docx.unlink(missing_ok=True)
+    return out
 
 
 class ExportPdfParams(SaveParams):
@@ -769,7 +867,7 @@ def office_read_other(ctx: Ctx, p: OtherParams) -> Reply:
     piece = _piece(ctx)
     item = _doc(ctx, p.doc)
     suffix = Path(p.path).suffix.lower()
-    if item.kind != "word" or office.OPEN_FORMATS.get(suffix, ("",))[0] != "word":
+    if item.kind != "word" or suffix not in COMPARE_SUFFIXES:
         raise EngineError("invalid_file", _("Este tipo de archivo no es compatible."))
     work = item.folder / f"c-{secrets.token_hex(6)}"
     (work / "media").mkdir(parents=True)
@@ -779,8 +877,9 @@ def office_read_other(ctx: Ctx, p: OtherParams) -> Reply:
     try:
         ctx.engine.host.fetch(p.path, source, max_bytes=office.MAX_INPUT)
         with open(source, "rb") as fh:
-            if not fh.read(8).startswith(_MAGIC):
-                raise EngineError("invalid_file", _("El archivo está dañado o no es del tipo que indica su nombre."))
+            first = fh.read(8)
+        if not first.startswith(_MAGIC) or not x2tformat.reads_as_named(source, suffix, "word"):
+            raise EngineError("invalid_file", _("El archivo está dañado o no es del tipo que indica su nombre."))
         ctx.progress(0, 0, _("Leyendo el otro documento…"))
         extra: dict[str, object] = {"m_sPassword": p.password} if p.password else {}
         # La tarea va en la carpeta del documento (o<id>/x-…): las otras rutas no las acepta el intermediario.

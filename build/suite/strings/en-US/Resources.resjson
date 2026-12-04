@@ -9,5 +9,8 @@
   "SheetsFileType": "Spreadsheet",
   "SlidesName": "Molino Slides",
   "SlidesDescription": "Create and present PowerPoint and OpenDocument slides.",
-  "SlidesFileType": "Presentation"
+  "SlidesFileType": "Presentation",
+  "XpsFileType": "XPS document",
+  "EbookFileType": "E-book",
+  "DjvuFileType": "DjVu document"
 }

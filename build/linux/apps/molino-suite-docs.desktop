@@ -11,5 +11,5 @@ Icon=molino-documentos
 Terminal=false
 StartupWMClass=molino-suite
 Categories=Office;WordProcessor;
-MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/msword;application/vnd.oasis.opendocument.text;application/rtf;text/rtf;
+MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/msword;application/vnd.oasis.opendocument.text;application/rtf;text/rtf;application/vnd.ms-word.document.macroEnabled.12;application/vnd.openxmlformats-officedocument.wordprocessingml.template;application/vnd.ms-word.template.macroEnabled.12;application/vnd.oasis.opendocument.text-template;application/vnd.oasis.opendocument.text-flat-xml;text/plain;text/markdown;text/html;application/epub+zip;application/x-fictionbook+xml;application/vnd.apple.pages;application/x-iwork-pages-sffpages;
 Keywords=documento;texto;word;docx;odt;document;text;

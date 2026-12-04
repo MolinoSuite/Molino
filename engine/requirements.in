@@ -35,6 +35,14 @@ opencv-python-headless
 python-docx
 fonttools
 
+# Markdown: Documentos abre los .md con formato (de Markdown a .docx con
+# python-docx) y los guarda; markdown-it-py es el analizador (CommonMark).
+markdown-it-py
+
+# Exportar un PDF a Excel (sus tablas) y a PowerPoint (una diapositiva por pagina).
+xlsxwriter
+python-pptx
+
 # IA local (opcional; los modelos se descargan aparte). llama-cpp-python y
 # tokenizers van en requirements-nodeps.txt; estas son las dependencias que
 # usan, y ONNX Runtime para los modelos pequenos (busqueda, datos personales).

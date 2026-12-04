@@ -44,7 +44,7 @@ import pymupdf
 from pydantic import Field, StringConstraints
 from pymupdf import mupdf
 
-from .. import brotli_guard, content, redaction, usage
+from .. import brotli_guard, content, documents, redaction, usage
 from ..errors import EngineError, denied, invalid, io_error, not_found
 from ..geometry import Geom
 from ..i18n import _
@@ -824,11 +824,17 @@ def _snapshot(session: DocSession) -> pymupdf.Document:
     return doc
 
 
-def _open_source(path: Path, password: str | None, /, **detail: Any) -> pymupdf.Document:
-    """Abre un archivo de origen (PDF o imagen) como PDF del que copiar paginas.
+def _open_source(
+    ctx: Ctx, path: Path, password: str | None, /, *, source_name: str | None = None, **detail: Any
+) -> pymupdf.Document:
+    """Abre un archivo de origen (PDF, imagen o documento) como PDF del que copiar paginas.
 
-    ``detail`` acompana a los errores para que la interfaz sepa de que archivo
-    se trata cuando hay varios.
+    ``source_name`` es el nombre del archivo del usuario: con el se reconocen
+    los documentos que se convierten a PDF (XPS, libros, comics, SVG, texto;
+    documents.py), siempre comprobando que el contenido es lo que dice, y en un
+    proceso aparte con tiempo y memoria limitados (convertworker.py). Un DjVu
+    no: necesita x2t, y solo se convierte al abrirlo. ``detail`` acompana a los
+    errores para que la interfaz sepa de que archivo se trata cuando hay varios.
     """
     kind = sniff(path)  # por contenido, no por extension
     if kind == "image":
@@ -837,6 +843,21 @@ def _open_source(path: Path, password: str | None, /, **detail: Any) -> pymupdf.
         except EngineError as exc:
             raise EngineError(exc.code, exc.message, **detail) from exc
         return pymupdf.open(stream=data, filetype="pdf")
+    document = documents.document_kind(source_name) if kind == "unknown" and source_name else None
+    if document == "djvu":
+        raise EngineError("invalid_file", _("Abre primero el archivo DjVu en Molino PDF y añádelo después."), **detail)
+    if document is not None:
+        try:
+            documents.check_document(path, document)
+            data = documents.convert(ctx.engine.host, ctx.engine.work_root, path, document, ctx.check_cancel)
+        except EngineError as exc:
+            if exc.code == "cancelled":
+                raise
+            raise EngineError(exc.code, exc.message, **detail) from exc
+        try:
+            return pymupdf.open(stream=data, filetype="pdf")
+        except Exception as exc:  # noqa: BLE001 - MuPDF lanza tipos propios
+            raise EngineError("invalid_file", _("El archivo está dañado o no se puede leer."), **detail) from exc
     if kind != "pdf":
         raise EngineError("invalid_file", _("Este tipo de archivo no es compatible. Usa un PDF o una imagen."), **detail)
     try:
@@ -1130,7 +1151,7 @@ def pages_insert_file(ctx: Ctx, p: InsertFileParams) -> dict[str, Any]:
     local, _fetched = _fetch(ctx, p.path, max_bytes=MAX_INPUT_BYTES)
     new_ids: list[str] = []
     try:
-        src = _open_source(local, p.password)
+        src = _open_source(ctx, local, p.password, source_name=_fetched.name)
         try:
             if p.pick is not None:
                 pick = _distinct(p.pick)
@@ -1536,7 +1557,7 @@ def doc_merge(ctx: Ctx, p: MergeParams) -> dict[str, Any]:
                     _("Combinando archivos ({done} de {total})…", done=n + 1, total=len(inputs.files)),
                 )
                 password = passwords.get(p.paths[n], by_path.get(os.path.normcase(os.path.normpath(fetched.path))))
-                src = _open_source(local, password, path=p.paths[n], index=n)
+                src = _open_source(ctx, local, password, source_name=fetched.name, path=p.paths[n], index=n)
                 try:
                     start = out.page_count
                     _check_page_total(start + src.page_count)

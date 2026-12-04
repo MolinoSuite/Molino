@@ -5,7 +5,8 @@ export const cli = {
 Uso: molino <orden> [archivos] [opciones]
 
 Archivos
-  convertir <entrada> <salida>       Word, Excel, PowerPoint, ODF ↔ PDF; PDF → Word, texto o imágenes; imágenes → PDF
+  convertir <entrada> <salida>       Word, Excel, PowerPoint, ODF ↔ PDF; PDF → Word, ODT, Excel, PowerPoint,
+                                     HTML, Markdown, texto, TIFF, SVG o imágenes; imágenes, XPS, EPUB, DjVu… → PDF
   unir <a.pdf> <b.pdf>… -o <salida>  Une varios PDF en uno
   extraer <pdf> --paginas 1-3,5 -o <salida>
   dividir <pdf> -o <carpeta> [--cada N | --rangos 1-3,4-9]

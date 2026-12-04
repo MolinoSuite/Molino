@@ -55,9 +55,16 @@ constexpr size_t kMaxCommandLine = 30000;
 
 enum class Kind { Other, Pdf, Image, Office };
 
-const wchar_t* const kImages[] = {L".png", L".jpg", L".jpeg", L".tif", L".tiff", L".bmp", L".gif", L".webp"};
-const wchar_t* const kOffice[] = {L".docx", L".doc", L".odt", L".rtf", L".xlsx", L".xls",
-                                  L".ods",  L".csv", L".pptx", L".ppt", L".odp"};
+// Las mismas listas que src/main/formats.ts y officeapps.ts (OPENS), sin lo que no sale en el menú
+// (NOT_IN_MENUS: texto, Markdown, páginas web y .key, que también usan las claves de cifrado).
+const wchar_t* const kImages[] = {L".png", L".jpg", L".jpeg", L".tif", L".tiff", L".bmp", L".gif", L".webp", L".avif", L".jp2"};
+// Lo que el motor de los PDF convierte por sí mismo: XPS, libros electrónicos, cómics y dibujos SVG.
+const wchar_t* const kDocuments[] = {L".xps", L".oxps", L".epub", L".fb2", L".mobi", L".cbz", L".svg"};
+// Lo que convierte Documentos, Hojas o Presentaciones (y el DjVu, con su conversor): solo con Molino Suite.
+const wchar_t* const kOffice[] = {L".docx", L".doc",  L".odt",  L".rtf",  L".docm", L".dotx",    L".dotm", L".ott",  L".fodt",
+                                  L".pages", L".xlsx", L".xls",  L".ods",  L".csv",  L".xlsm",    L".xltx", L".xltm", L".xlsb",
+                                  L".ots",  L".fods", L".tsv",  L".numbers", L".pptx", L".ppt",  L".odp",  L".pptm", L".ppsx",
+                                  L".ppsm", L".potx", L".potm", L".otp",  L".fodp", L".djvu",    L".djv"};
 
 std::wstring ModuleDir() {
   wchar_t path[MAX_PATH * 4] = {};
@@ -84,6 +91,8 @@ Kind KindOf(const std::wstring& path) {
   if (_wcsicmp(ext, L".pdf") == 0) return Kind::Pdf;
   for (const wchar_t* image : kImages)
     if (_wcsicmp(ext, image) == 0) return Kind::Image;
+  for (const wchar_t* document : kDocuments)
+    if (_wcsicmp(ext, document) == 0) return Kind::Image;  // como una imagen: lo convierte Molino PDF solo
   if (OfficeAvailable())
     for (const wchar_t* office : kOffice)
       if (_wcsicmp(ext, office) == 0) return Kind::Office;
@@ -152,7 +161,7 @@ bool Visible(Action action, const Selection& s) {
   const size_t n = s.paths.size();
   if (n == 0 || s.other > 0) return false;
   switch (action) {
-    case Action::Pdf: return s.pdf == 0;  // imágenes y documentos de oficina
+    case Action::Pdf: return s.pdf == 0;  // imágenes y documentos (de oficina, libros, XPS…)
     case Action::Combine: return n >= 2;
     default: return n == 1 && s.pdf == 1;  // las herramientas, con un PDF
   }
