@@ -342,6 +342,7 @@ CATALOG: dict[str, str] = {
     "Convirtiendo el documento a PDF…": "Converting the document to PDF…",
     "Preparando el PDF para abrirlo…": "Preparing the PDF to open it…",
     "Este PDF es demasiado grande para abrirlo con seguridad.": "This PDF is too large to open safely.",
+    "No se pudo comprobar este PDF con seguridad, así que no se abre.": "This PDF couldn’t be checked safely, so it isn’t opened.",
     "Para abrir archivos DjVu hace falta Molino Suite.": "Opening DjVu files requires Molino Suite.",
     "Abre primero el archivo DjVu en Molino PDF y añádelo después.": "Open the DjVu file in Molino PDF first, then add it.",
     # --------------------------------------------------------------- OCR

@@ -45,6 +45,7 @@ o posterior.
 
 from __future__ import annotations
 
+import logging
 import mmap
 import re
 import tempfile
@@ -59,6 +60,8 @@ from .errors import EngineError
 from .i18n import _
 
 # Delimitadores de PDF: donde acaba un nombre (ISO 32000-1, 7.2.2).
+log = logging.getLogger("molino.brotli")
+
 _END = rb"(?=[\x00\t\n\x0c\r ()<>\[\]{}/%]|\Z)"
 
 
@@ -127,6 +130,19 @@ _LINKS = [
     for key in ("Prev", "XRefStm", "Length")
 ]
 _MAX_SECTIONS = 1000
+# Lo que se tolera al recorrer un documento: un objeto roto, que MuPDF tampoco
+# podra usar despues. No los fallos que pueden no repetirse al dibujar (falta de
+# memoria, limites, interrupciones) ni los de Python: con esos no se deja pasar.
+_BROKEN = (
+    pymupdf.mupdf.FzErrorGeneric,
+    pymupdf.mupdf.FzErrorFormat,
+    pymupdf.mupdf.FzErrorSyntax,
+    pymupdf.mupdf.FzErrorUnsupported,
+    pymupdf.mupdf.FzErrorArgument,
+    pymupdf.mupdf.FzErrorLibrary,
+    pymupdf.mupdf.FzErrorRepaired,
+)
+_HEADER = re.compile(rb"%PDF-")
 _LIST_SPECIAL = re.compile(rb"[()<>\[\]%]")
 _STRING_SPECIAL = re.compile(rb"[()\\]")
 _EOL = re.compile(rb"[\r\n]")
@@ -323,6 +339,11 @@ def _xref_regions(data: bytes | mmap.mmap) -> list[tuple[int, int]] | None:
             if found.group("ref") is not None or len(starts) > _MAX_SECTIONS:
                 return None
             starts.add(int(float(found.group("number"))))
+    # Con algo delante de "%PDF-", hay lectores que cuentan desde ahi: las dos.
+    biases = {0} | {found.start() for found in _HEADER.finditer(data, 0, _REACH)}
+    if len(biases) > 16:
+        return None
+    starts = {start + bias for start in starts for bias in biases}
     regions = []
     for start in starts:
         if not 0 <= start < len(data):
@@ -356,6 +377,8 @@ def _sentinel_unused(copy: bytes | str) -> bool:
             if filters is None or any(name.startswith(_SENTINEL) or name in _BROTLI_FILTERS for name in filters):
                 return False
         del pdf
+    except Exception:  # noqa: BLE001 - sin mirarla entera no se sabe: cuenta (y se reescribe)
+        return False
     finally:
         doc.close()
     return _SENTINEL not in pymupdf.TOOLS.mupdf_warnings(reset=True)
@@ -400,7 +423,7 @@ def _stream_filters(m: Any, pdf: Any, count: int) -> Iterator[list[str] | None]:
             if m.ll_pdf_get_xref_entry_no_null(pdf.m_internal, xref).type != "n" or not m.pdf_obj_num_is_stream(pdf, xref):
                 continue
             obj = m.pdf_load_object(pdf, xref)
-        except Exception:  # noqa: BLE001 - un objeto roto: MuPDF tampoco lo usara
+        except _BROKEN:  # un objeto roto: MuPDF tampoco lo usara
             continue
         yield _filters(m, obj)
 
@@ -458,9 +481,24 @@ def check_file(path: Path) -> None:
 def check_document(doc: pymupdf.Document) -> None:
     """Ya abierto y antes de dibujar: ningun flujo usa Brotli ni lo usa ninguna imagen en linea.
 
-    Una sola pasada por los objetos, con la interfaz de bajo nivel de MuPDF
-    (sin descomprimir nada mas que lo que MuPDF ya descomprime al abrir)."""
+    Con la interfaz de bajo nivel de MuPDF, sin descomprimir nada mas que lo
+    que MuPDF ya descomprime al abrir. Si al mirar MuPDF repara el archivo
+    (porque algun objeto no se podia leer), los objetos pueden ser otros: se
+    vuelve a mirar."""
     m = pymupdf.mupdf
+    repaired = doc.is_repaired
+    try:
+        _check_document(m, doc)
+        if doc.is_repaired and not repaired:
+            _check_document(m, doc)
+    except EngineError:
+        raise
+    except Exception:  # noqa: BLE001 - sin mirarlo todo no se deja pasar
+        log.warning("no se pudo comprobar si un PDF usa Brotli", exc_info=True)
+        raise EngineError("invalid_file", _("No se pudo comprobar este PDF con seguridad, así que no se abre.")) from None
+
+
+def _check_document(m: Any, doc: pymupdf.Document) -> None:
     pdf = m.pdf_document_from_fz_document(doc.this)
     # Primero los filtros de todos los flujos, sin cargar aun nada de dentro de
     # un flujo de objetos (asi ninguno se descomprime antes de mirar el suyo).
@@ -469,17 +507,37 @@ def check_document(doc: pymupdf.Document) -> None:
         if filters is None or _BROTLI_FILTERS & set(filters):
             raise refused()
     units: list[list[int]] = []
+    # Una imagen en linea si puede llevar su filtro en otro objeto (/F 12 0 R),
+    # y ese objeto puede estar en un flujo de objetos: cuenta que algun objeto
+    # sea el nombre de Brotli, o una lista con el.
+    named = False
     for xref in range(1, doc.xref_length()):
         try:
             obj = m.pdf_load_object(pdf, xref)
+        except _BROKEN:  # un objeto que no se lee: MuPDF tampoco lo usara
+            continue
+        named = named or _brotli_value(m, obj)
+        try:
             if m.pdf_obj_num_is_stream(pdf, xref) and _is_form(m, obj):
                 units.append([xref])
-            _walk(m, obj, units, 0)
-        except EngineError:
-            raise
-        except Exception:  # noqa: BLE001 - un objeto roto no es motivo para rechazar: MuPDF tampoco lo usara
-            continue
-    _check_contents(m, pdf, units)
+        except _BROKEN:  # igual
+            pass
+        _walk(m, obj, units, 0)
+    _check_contents(m, pdf, units, named)
+
+
+def _brotli_value(m: Any, obj: Any) -> bool:
+    """Si el valor de un objeto es el nombre de Brotli o una lista con el (sus referencias, aparte)."""
+    if m.pdf_is_indirect(obj):
+        return False  # el objeto al que apunta se mira por su cuenta
+    if m.pdf_is_name(obj):
+        return m.pdf_to_name(obj) in _BROTLI_FILTERS
+    if m.pdf_is_array(obj):
+        for i in range(m.pdf_array_len(obj)):
+            item = m.pdf_array_get(obj, i)
+            if not m.pdf_is_indirect(item) and m.pdf_is_name(item) and m.pdf_to_name(item) in _BROTLI_FILTERS:
+                return True
+    return False
 
 
 # ------------------------------------------------------- imagenes en linea
@@ -493,7 +551,7 @@ _APPEARANCE = "AP"  # apariencias: /N, /R y /D, flujos o diccionarios de estados
 _DEPTH = 256  # anidado mas que esto, escrito dentro de un mismo objeto, no lo escribe nadie
 
 
-def _check_contents(m: Any, pdf: Any, units: list[list[int]]) -> None:
+def _check_contents(m: Any, pdf: Any, units: list[list[int]], named: bool) -> None:
     left = [MAX_CONTENT_BYTES]
     done: set[int] = set()
     buffer = bytearray(_READ)
@@ -502,7 +560,7 @@ def _check_contents(m: Any, pdf: Any, units: list[list[int]]) -> None:
         if not unit or (len(unit) == 1 and unit[0] in done):
             continue
         done.update(unit)
-        if _inline_brotli(m, pdf, unit, left, buffer, pointer):
+        if _inline_brotli(m, pdf, unit, left, buffer, pointer, named):
             raise refused()
 
 
@@ -517,29 +575,40 @@ def _walk(m: Any, obj: Any, units: list[list[int]], depth: int) -> None:
         raise EngineError("invalid_file", _("Este PDF es demasiado grande para abrirlo con seguridad."))
     if m.pdf_is_array(obj):
         for i in range(m.pdf_array_len(obj)):
-            item = m.pdf_array_get(obj, i)
-            if (m.pdf_is_dict(item) or m.pdf_is_array(item)) and not m.pdf_is_indirect(item):
-                _walk(m, item, units, depth + 1)
+            try:
+                item = m.pdf_array_get(obj, i)
+                if (m.pdf_is_dict(item) or m.pdf_is_array(item)) and not m.pdf_is_indirect(item):
+                    _walk(m, item, units, depth + 1)
+            except _BROKEN:  # ese elemento roto: MuPDF tampoco lo usara; los demas, si
+                continue
         return
     if not m.pdf_is_dict(obj):
         return
     for i in range(m.pdf_dict_len(obj)):
-        key = m.pdf_to_name(m.pdf_dict_get_key(obj, i))
-        value = m.pdf_dict_get_val(obj, i)
-        if key == "Contents":
-            units.append(_streams(m, value))
-        elif key in _ALWAYS:
-            units.extend([x] for x in _streams(m, value) + _streams_in(m, value))
-        elif key in _FORMS:
-            units.extend([x] for x in _streams_in(m, value, skip_images=True))
-        elif key == _APPEARANCE:
-            appearance = m.pdf_resolve_indirect(value)
-            if m.pdf_is_dict(appearance):
-                for j in range(m.pdf_dict_len(appearance)):
-                    state = m.pdf_dict_get_val(appearance, j)
-                    units.extend([x] for x in _streams(m, state) + _streams_in(m, state))
-        if (m.pdf_is_dict(value) or m.pdf_is_array(value)) and not m.pdf_is_indirect(value):
-            _walk(m, value, units, depth + 1)
+        try:
+            _walk_entry(m, obj, i, units, depth)
+        except _BROKEN:  # esa clave rota: MuPDF tampoco la usara; las demas, si
+            continue
+
+
+def _walk_entry(m: Any, obj: Any, i: int, units: list[list[int]], depth: int) -> None:
+    """Una clave de un diccionario: si lleva contenidos, se apuntan; y se sigue por dentro."""
+    key = m.pdf_to_name(m.pdf_dict_get_key(obj, i))
+    value = m.pdf_dict_get_val(obj, i)
+    if key == "Contents":
+        units.append(_streams(m, value))
+    elif key in _ALWAYS:
+        units.extend([x] for x in _streams(m, value) + _streams_in(m, value))
+    elif key in _FORMS:
+        units.extend([x] for x in _streams_in(m, value, skip_images=True))
+    elif key == _APPEARANCE:
+        appearance = m.pdf_resolve_indirect(value)
+        if m.pdf_is_dict(appearance):
+            for j in range(m.pdf_dict_len(appearance)):
+                state = m.pdf_dict_get_val(appearance, j)
+                units.extend([x] for x in _streams(m, state) + _streams_in(m, state))
+    if (m.pdf_is_dict(value) or m.pdf_is_array(value)) and not m.pdf_is_indirect(value):
+        _walk(m, value, units, depth + 1)
 
 
 def _streams(m: Any, value: Any) -> list[int]:
@@ -551,9 +620,12 @@ def _streams(m: Any, value: Any) -> list[int]:
         return []
     out = []
     for i in range(m.pdf_array_len(found)):
-        item = m.pdf_array_get(found, i)
-        if m.pdf_is_indirect(item) and m.pdf_is_stream(item):
-            out.append(m.pdf_to_num(item))
+        try:
+            item = m.pdf_array_get(found, i)
+            if m.pdf_is_indirect(item) and m.pdf_is_stream(item):
+                out.append(m.pdf_to_num(item))
+        except _BROKEN:  # ese flujo roto: MuPDF tampoco lo dibujara; los demas, si
+            continue
     return out
 
 
@@ -564,14 +636,17 @@ def _streams_in(m: Any, value: Any, *, skip_images: bool = False) -> list[int]:
         return []
     out = []
     for i in range(m.pdf_dict_len(found)):
-        item = m.pdf_dict_get_val(found, i)
-        if not (m.pdf_is_indirect(item) and m.pdf_is_stream(item)):
-            continue
-        if skip_images:
-            subtype = m.pdf_dict_gets(item, "Subtype")
-            if m.pdf_is_name(subtype) and m.pdf_to_name(subtype) == "Image":
+        try:
+            item = m.pdf_dict_get_val(found, i)
+            if not (m.pdf_is_indirect(item) and m.pdf_is_stream(item)):
                 continue
-        out.append(m.pdf_to_num(item))
+            if skip_images:
+                subtype = m.pdf_dict_gets(item, "Subtype")
+                if m.pdf_is_name(subtype) and m.pdf_to_name(subtype) == "Image":
+                    continue
+            out.append(m.pdf_to_num(item))
+        except _BROKEN:  # ese flujo roto: MuPDF tampoco lo dibujara; los demas, si
+            continue
     return out
 
 
@@ -588,24 +663,28 @@ def _inline_image(window: bytes) -> int:
     return -1
 
 
-def _inline_brotli(m: Any, pdf: Any, unit: list[int], left: list[int], buffer: bytearray, pointer: Any) -> bool:
-    """Si ese contenido, descomprimido y leido seguido, tiene una imagen en linea y nombra el filtro Brotli.
+def _inline_brotli(
+    m: Any, pdf: Any, unit: list[int], left: list[int], buffer: bytearray, pointer: Any, named: bool
+) -> bool:
+    """Si ese contenido, descomprimido y leido seguido, tiene una imagen en linea que puede usar Brotli.
 
     Basta con que el nombre aparezca despues de un BI, en cualquier sitio: no
     hace falta (ni conviene) entender el diccionario de la imagen, que se puede
-    disfrazar. Se lee por trozos, con un maximo entre todos los contenidos."""
+    disfrazar. Y con ``named`` (algun objeto es el nombre de Brotli, al que la
+    imagen podria apuntar), basta con el BI. Se lee por trozos, con un maximo
+    entre todos los contenidos."""
     tail = b""
     inline = False
     for xref in unit:
         try:
             stream = m.pdf_open_stream_number(pdf, xref)
-        except Exception:  # noqa: BLE001 - un flujo que no se abre: MuPDF tampoco lo dibujara
+        except _BROKEN:  # un flujo que no se abre: MuPDF tampoco lo dibujara
             continue
         boundary = bool(tail)  # entre dos flujos de una misma lista
         while True:
             try:
                 count = stream.fz_read(pointer, _READ)
-            except Exception:  # noqa: BLE001 - dañado: hasta aqui llega tambien MuPDF
+            except _BROKEN:  # dañado: hasta aqui llega tambien MuPDF
                 break
             if count <= 0:
                 break
@@ -623,7 +702,7 @@ def _inline_brotli(m: Any, pdf: Any, unit: list[int], left: list[int], buffer: b
                     found = _inline_image(view)
                     if found >= 0:
                         inline = True
-                        if _NAMED_BROTLI.search(view, found):
+                        if named or _NAMED_BROTLI.search(view, found):
                             return True
                 elif _NAMED_BROTLI.search(view):
                     return True
