@@ -595,6 +595,8 @@ def _walk_entry(m: Any, obj: Any, i: int, units: list[list[int]], depth: int) ->
     """Una clave de un diccionario: si lleva contenidos, se apuntan; y se sigue por dentro."""
     key = m.pdf_to_name(m.pdf_dict_get_key(obj, i))
     value = m.pdf_dict_get_val(obj, i)
+    # Cada parte por su cuenta: si una no se puede leer (MuPDF tampoco la
+    # usara), las demas se miran igual. _streams y _streams_in no fallan por eso.
     if key == "Contents":
         units.append(_streams(m, value))
     elif key in _ALWAYS:
@@ -602,24 +604,43 @@ def _walk_entry(m: Any, obj: Any, i: int, units: list[list[int]], depth: int) ->
     elif key in _FORMS:
         units.extend([x] for x in _streams_in(m, value, skip_images=True))
     elif key == _APPEARANCE:
-        appearance = m.pdf_resolve_indirect(value)
-        if m.pdf_is_dict(appearance):
-            for j in range(m.pdf_dict_len(appearance)):
-                state = m.pdf_dict_get_val(appearance, j)
-                units.extend([x] for x in _streams(m, state) + _streams_in(m, state))
-    if (m.pdf_is_dict(value) or m.pdf_is_array(value)) and not m.pdf_is_indirect(value):
+        for state in _values(m, value):
+            units.extend([x] for x in _streams(m, state) + _streams_in(m, state))
+    try:
+        inside = (m.pdf_is_dict(value) or m.pdf_is_array(value)) and not m.pdf_is_indirect(value)
+    except _BROKEN:
+        return
+    if inside:
         _walk(m, value, units, depth + 1)
 
 
-def _streams(m: Any, value: Any) -> list[int]:
-    """El flujo (o la lista de flujos, en orden) que hay en ``value``."""
-    if m.pdf_is_indirect(value) and m.pdf_is_stream(value):
-        return [m.pdf_to_num(value)]
-    found = m.pdf_resolve_indirect(value)
-    if not m.pdf_is_array(found):
+def _values(m: Any, value: Any) -> list[Any]:
+    """Los valores del diccionario ``value`` (o al que apunta); los que no se pueden leer, no."""
+    try:
+        found = m.pdf_resolve_indirect(value)
+        count = m.pdf_dict_len(found) if m.pdf_is_dict(found) else 0
+    except _BROKEN:
         return []
     out = []
-    for i in range(m.pdf_array_len(found)):
+    for i in range(count):
+        try:
+            out.append(m.pdf_dict_get_val(found, i))
+        except _BROKEN:
+            continue
+    return out
+
+
+def _streams(m: Any, value: Any) -> list[int]:
+    """El flujo (o la lista de flujos, en orden) que hay en ``value``; nada, si no se puede leer."""
+    try:
+        if m.pdf_is_indirect(value) and m.pdf_is_stream(value):
+            return [m.pdf_to_num(value)]
+        found = m.pdf_resolve_indirect(value)
+        count = m.pdf_array_len(found) if m.pdf_is_array(found) else 0
+    except _BROKEN:  # MuPDF tampoco lo podra dibujar
+        return []
+    out = []
+    for i in range(count):
         try:
             item = m.pdf_array_get(found, i)
             if m.pdf_is_indirect(item) and m.pdf_is_stream(item):
@@ -631,13 +652,9 @@ def _streams(m: Any, value: Any) -> list[int]:
 
 def _streams_in(m: Any, value: Any, *, skip_images: bool = False) -> list[int]:
     """Los flujos que hay como valores del diccionario ``value`` (sin las imagenes, si se pide)."""
-    found = m.pdf_resolve_indirect(value)
-    if not m.pdf_is_dict(found):
-        return []
     out = []
-    for i in range(m.pdf_dict_len(found)):
+    for item in _values(m, value):
         try:
-            item = m.pdf_dict_get_val(found, i)
             if not (m.pdf_is_indirect(item) and m.pdf_is_stream(item)):
                 continue
             if skip_images:
