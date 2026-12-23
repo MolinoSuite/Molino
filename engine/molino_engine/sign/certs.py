@@ -61,6 +61,16 @@ _SEMANTIC_ID = re.compile(r"^(?:IDC|PAS|PNO|TIN|VAT|NTR)[A-Z]{2}-(.+)$")
 _SPANISH_ID = re.compile(r"^(?:[0-9]{8}[A-Z]|[KLMXYZ][0-9]{7}[A-Z]|[ABCDEFGHJNPQRSUVW][0-9]{7}[0-9A-J])$")
 # Nombre comun del DNI electronico: "APELLIDOS, NOMBRE (FIRMA)".
 _DNIE_CN = re.compile(r"^(?P<surname>[^,()]+),\s*(?P<given>[^,()]+?)\s*\((?P<role>FIRMA|AUTENTICACI[OÓ]N)\)$")
+# Certificados de representante (de persona juridica, de entidad sin personalidad
+# juridica y de administrador unico o solidario): quien firma es la entidad, por
+# medio de una persona. Los perfiles de la FNMT (AC Representacion, tambien G2) y
+# los de la Administracion los marcan asi: el nombre comun acaba en
+# "(R: NIF de la entidad)" ("00000000T Juan Español (R: Q0000000J)") y la
+# politica nacional es 2.16.724.1.3.5.8 o 2.16.724.1.3.5.9. La razon social va
+# en O y el NIF de la entidad en organizationIdentifier ("VATES-Q0000000J").
+_REPRESENTATIVE_CN = re.compile(r"\(R:([^()]*)\)\s*$")  # sin cuantificadores solapados: lineal
+_REPRESENTATIVE_POLICIES = frozenset({"2.16.724.1.3.5.8", "2.16.724.1.3.5.9"})
+_ORGANIZATION_IDENTIFIER = x509.ObjectIdentifier("2.5.4.97")
 
 # Categorias Unicode que no se dibujan: controles, caracteres de formato (entre
 # ellos los que invierten el sentido del texto), sustitutos sueltos, uso
@@ -113,6 +123,7 @@ class CertificateInfo:
     key_usage: tuple[str, ...]
     signing_usage: bool
     public_key: Any
+    policies: frozenset[str] = frozenset()  # identificadores de sus politicas de certificacion
 
     def __repr__(self) -> str:
         # Sin datos: si este objeto acabara en un log o en el texto de una
@@ -130,8 +141,19 @@ class CertificateInfo:
         return size if self.key_kind == "rsa" else 2 * (size + 3) + 3
 
     @property
-    def display_name(self) -> str:
-        """Nombre de la persona tal como se escribe en la firma visible."""
+    def representative(self) -> bool:
+        """Certificado de representante con la entidad a la vista: firma ella, por medio de una persona.
+
+        Hace falta la razon social (O) para poder escribirla; sin ella, la firma
+        se presenta como de la persona, igual que antes.
+        """
+        if not self.subject["organization"]:
+            return False
+        return bool(_REPRESENTATIVE_CN.search(self.subject["cn"])) or bool(self.policies & _REPRESENTATIVE_POLICIES)
+
+    @property
+    def person_name(self) -> str:
+        """Nombre de la persona titular (en un certificado de representante, la que representa)."""
         cn = self.subject["cn"]
         dnie = _DNIE_CN.match(cn)
         if dnie:
@@ -139,9 +161,47 @@ class CertificateInfo:
         if self.subject["givenName"] and self.subject["surname"]:
             return f"{self.subject['givenName']} {self.subject['surname']}"
         serial = _SEMANTIC_ID.sub(r"\1", self.subject["serialNumber"])
+        if self.representative:
+            # "00000000T Juan Español (R: Q0000000J)": sin la entidad ni el NIF delante.
+            found = _REPRESENTATIVE_CN.search(cn)
+            cn = cn[: found.start()].rstrip() if found else cn
+            if serial and cn.startswith(serial + " "):
+                cn = cn[len(serial) :].lstrip(" -")
         if serial and cn.endswith(" - " + serial):
             cn = cn[: -len(serial) - 3].rstrip()
         return cn or self.subject["organization"]
+
+    @property
+    def display_name(self) -> str:
+        """Nombre de quien firma tal como se escribe en la firma visible.
+
+        En un certificado de representante, la entidad: la firma es suya (la
+        persona sale aparte, en ``representative_name``).
+        """
+        if self.representative:
+            return self.subject["organization"]
+        return self.person_name
+
+    @property
+    def organization_id(self) -> str:
+        """NIF (u otro identificador) de la entidad de un certificado de representante, o vacio."""
+        if not self.representative:
+            return ""
+        value = _SEMANTIC_ID.sub(r"\1", self.subject.get("organizationIdentifier", ""))
+        if not value:
+            found = _REPRESENTATIVE_CN.search(self.subject["cn"])
+            value = found.group(1).strip() if found else ""
+        return clean_text(value, 40)
+
+    @property
+    def representative_name(self) -> str:
+        """En un certificado de representante, la persona que firma en nombre de la entidad; si no, vacio."""
+        return self.person_name if self.representative else ""
+
+    @property
+    def representative_id(self) -> str:
+        """Identificador de esa persona para la firma visible ("NIF: ..."), o vacio."""
+        return self.person_id if self.representative else ""
 
     @property
     def dnie_role(self) -> str | None:
@@ -156,11 +216,17 @@ class CertificateInfo:
 
     @property
     def display_id(self) -> str:
-        """Identificador de la persona para la firma visible ("NIF: ..."), o vacio."""
-        value = _SEMANTIC_ID.sub(r"\1", self.subject["serialNumber"])
-        if not value:
-            return ""
-        return ("NIF: " if _SPANISH_ID.match(value.upper()) else "ID: ") + value
+        """Identificador de quien firma para la firma visible ("NIF: ..."), o vacio.
+
+        En un certificado de representante, el de la entidad."""
+        if self.representative:
+            return _labelled_id(self.organization_id)
+        return self.person_id
+
+    @property
+    def person_id(self) -> str:
+        """Identificador de la persona titular ("NIF: ..."), o vacio."""
+        return _labelled_id(_SEMANTIC_ID.sub(r"\1", self.subject["serialNumber"]))
 
     def issues(self, now: datetime | None = None) -> list[str]:
         """Motivos por los que este certificado no es apto para firmar (vacio si lo es)."""
@@ -195,7 +261,28 @@ class CertificateInfo:
             "displayName": clean_text(self.display_name, 120),
             "displayId": self.display_id,
             "dnieRole": self.dnie_role,
+            # Certificado de representante: la persona que firma por la entidad.
+            "representative": (
+                {"name": clean_text(self.representative_name, 120), "id": self.representative_id}
+                if self.representative
+                else None
+            ),
         }
+
+
+def _labelled_id(value: str) -> str:
+    """Un identificador con su etiqueta: "NIF: 00000000T" si es español, "ID: ..." si no."""
+    if not value:
+        return ""
+    return ("NIF: " if _SPANISH_ID.match(value.upper()) else "ID: ") + value
+
+
+def _policies(cert: x509.Certificate) -> frozenset[str]:
+    try:
+        found = cert.extensions.get_extension_for_class(x509.CertificatePolicies).value
+        return frozenset(info.policy_identifier.dotted_string for info in found)
+    except Exception:  # noqa: BLE001 - sin politicas o extension ilegible: ninguna
+        return frozenset()
 
 
 def _attribute(name: x509.Name, oid: Any) -> str:
@@ -272,6 +359,7 @@ def describe(der: bytes) -> CertificateInfo:
             "surname": _attribute(cert.subject, NameOID.SURNAME),
             "serialNumber": _attribute(cert.subject, NameOID.SERIAL_NUMBER),
             "organization": _attribute(cert.subject, NameOID.ORGANIZATION_NAME),
+            "organizationIdentifier": _attribute(cert.subject, _ORGANIZATION_IDENTIFIER),
             "email": _email(cert),
         }
         issuer = {
@@ -280,7 +368,7 @@ def describe(der: bytes) -> CertificateInfo:
         }
     return CertificateInfo(
         der, winstore.thumbprint_of(der), subject, issuer, not_before, not_after,
-        kind, bits, algorithm, digest, usages, signing, public,
+        kind, bits, algorithm, digest, usages, signing, public, _policies(cert),
     )
 
 

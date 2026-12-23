@@ -545,6 +545,8 @@ interface Certificate {
   hardware?: boolean
   /** Del DNIe: cuál de sus dos certificados es (los dos llevan el mismo nombre). */
   dnieRole?: 'signature' | 'authentication' | null
+  /** Certificado de representante: firma la entidad (displayName) por medio de esta persona. */
+  representative?: { name: string; id: string } | null
   /** Linux: dónde está, qué pide para firmar y cómo va su PIN (en Windows lo pide Windows). */
   where?: 'card' | 'device' | 'firefox' | 'chrome'
   pin?: 'required' | 'pinpad' | 'none'
@@ -571,6 +573,13 @@ function certUsable(cert: Certificate): boolean {
 
 function certName(cert: Certificate | null | undefined): string {
   return cert?.displayName || cert?.subject.cn || ''
+}
+
+/** Quién firma en nombre de la entidad, con su documento: «Juan Español · NIF: 00000000T». */
+function representativeText(cert: Certificate): string {
+  const person = cert.representative
+  if (!person) return ''
+  return person.id ? `${person.name} · ${person.id}` : person.name
 }
 
 function CertSignDialog({ doc: docId, data }: CustomDialogProps) {
@@ -804,6 +813,9 @@ function CertSignDialog({ doc: docId, data }: CustomDialogProps) {
                       {cert.displayId ? ` · ${cert.displayId}` : ''}
                       {cert.dnieRole ? ` · ${cert.dnieRole === 'signature' ? L.sign.cert.dnieSignature : L.sign.cert.dnieAuthentication}` : ''}
                     </div>
+                    {cert.representative?.name && (
+                      <div className="cert-meta">{fmt(L.sign.cert.representative, { name: representativeText(cert) })}</div>
+                    )}
                     <div className="cert-meta">
                       {cert.issuer.cn ?? cert.issuer.organization ?? '—'} · {cert.valid ? fmt(L.sign.cert.validUntil, { date: formatDate(cert.notAfter) }) : L.sign.cert.notValid}
                       {cert.hardware ? ` · ${L.sign.cert.hardware}` : ''}
@@ -862,6 +874,7 @@ function CertSignDialog({ doc: docId, data }: CustomDialogProps) {
               <span>{L.sign.cert.appearance.signedBy}</span>
               <b>{name || L.sign.pad.yourName}</b>
               {(current?.displayId ?? current?.subject.serialNumber) && <span>{current?.displayId ?? current?.subject.serialNumber}</span>}
+              {current?.representative?.name && <span>{fmt(L.sign.cert.appearance.representative, { name: representativeText(current) })}</span>}
               <span>{fmt(L.sign.cert.appearance.date, { date: new Date().toLocaleString(locale) })}</span>
               {reason.trim() && <span>{fmt(L.sign.cert.appearance.reason, { text: reason.trim() })}</span>}
               {location.trim() && <span>{fmt(L.sign.cert.appearance.location, { text: location.trim() })}</span>}

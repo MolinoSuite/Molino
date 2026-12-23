@@ -61,8 +61,15 @@ def text_lines(
     date: str,
     reason: str,
     location: str,
+    representative: str = "",
+    representative_id: str = "",
 ) -> tuple[Line, ...]:
-    """Bloque de texto de la firma; cada dato solo aparece si viene con contenido."""
+    """Bloque de texto de la firma; cada dato solo aparece si viene con contenido.
+
+    Con un certificado de representante, ``name`` e ``identifier`` son los de la
+    entidad, y ``representative`` (con ``representative_id``), la persona que
+    firma por ella.
+    """
     out: list[Line] = []
     if label:
         out.append(Line(_("Firmado digitalmente por"), scale=0.85, color=_GREY))
@@ -70,6 +77,11 @@ def text_lines(
         out.append(Line(clean_text(name, 120), bold=True, scale=1.1))
     if identifier:
         out.append(Line(clean_text(identifier, 60), scale=0.92))
+    if representative:
+        person = clean_text(representative, 120)
+        if representative_id:
+            person += " · " + clean_text(representative_id, 60)
+        out.append(Line(clean_text(_("Representante: {name}", name=person), 200), scale=0.92))
     if date:
         out.append(Line(clean_text(_("Fecha: {date}", date=date), 60), scale=0.92))
     if reason:
@@ -85,10 +97,18 @@ def _width(text: str, bold: bool, size: float) -> float:
 
 
 def _wrap(text: str, bold: bool, size: float, limit: float) -> list[str]:
-    """Parte un texto en renglones que caben en ``limit``; una palabra demasiado larga se trocea."""
+    """Parte un texto en renglones que caben en ``limit``; una palabra demasiado larga se trocea.
+
+    Una etiqueta ("NIF:", "Fecha:") va siempre en el renglon de lo que la sigue."""
+    words: list[str] = []
+    for word in text.split(" "):
+        if words and words[-1].endswith(":") and word:
+            words[-1] += " " + word
+        else:
+            words.append(word)
     rows: list[str] = []
     current = ""
-    for word in text.split(" "):
+    for word in words:
         candidate = f"{current} {word}" if current else word
         if _width(candidate, bold, size) <= limit:
             current = candidate
@@ -105,7 +125,8 @@ def _wrap(text: str, bold: bool, size: float, limit: float) -> list[str]:
         current = word
     if current:
         rows.append(current)
-    return rows
+    # Si el corte cae en un separador ("Nombre · NIF: ..."), el separador sobra.
+    return [row.removesuffix(" ·").removeprefix("· ") for row in rows]
 
 
 def _layout(lines: tuple[Line, ...], width: float, height: float, base: float) -> tuple[list[tuple[Line, str]], float]:

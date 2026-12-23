@@ -366,6 +366,8 @@ interface Certificate {
   displayName?: string
   /** Del DNIe: cuál de sus dos certificados es (los dos llevan el mismo nombre). */
   dnieRole?: 'signature' | 'authentication' | null
+  /** Certificado de representante: firma la entidad (displayName) por medio de esta persona. */
+  representative?: { name: string; id: string } | null
   /** Linux: si para firmar hace falta el PIN (o la contraseña principal de Firefox). */
   pin?: 'required' | 'pinpad' | 'none'
 }
@@ -378,7 +380,11 @@ interface Certificate {
 const PIN_REQUEST = '<<molino:pin>>'
 const certName = (c: Certificate): string => c.displayName || c.subject.cn || [c.subject.givenName, c.subject.surname].filter(Boolean).join(' ') || c.thumbprint
 const certRole = (c: Certificate): string =>
-  c.dnieRole ? ` (${c.dnieRole === 'signature' ? L.sign.cert.dnieSignature : L.sign.cert.dnieAuthentication})` : ''
+  c.dnieRole
+    ? ` (${c.dnieRole === 'signature' ? L.sign.cert.dnieSignature : L.sign.cert.dnieAuthentication})`
+    : c.representative?.name
+      ? ` (${fmt(L.sign.cert.representative, { name: c.representative.name })})`
+      : ''
 
 const COMMAND_RUNNERS: Record<string, Command> = {
   async help() {
@@ -644,7 +650,7 @@ const COMMAND_RUNNERS: Record<string, Command> = {
       const usable = certificates.filter((c) => c.canSign && c.valid)
       const needle = wanted.replace(/\s+/g, '').toUpperCase()
       let found = usable.filter((c) => c.thumbprint.toUpperCase() === needle)
-      if (found.length === 0) found = usable.filter((c) => `${certName(c)} ${c.subject.serialNumber ?? ''}`.toLowerCase().includes(wanted.toLowerCase()))
+      if (found.length === 0) found = usable.filter((c) => `${certName(c)} ${c.representative?.name ?? ''} ${c.subject.serialNumber ?? ''}`.toLowerCase().includes(wanted.toLowerCase()))
       if (found.length === 0) throw new Failure(fmt(L.cli.noCertificate, { name: wanted }))
       // El nombre de una persona coincide con los dos certificados de su DNIe: el de firma.
       if (found.length > 1 && found.filter((c) => c.dnieRole !== 'authentication').length === 1) found = found.filter((c) => c.dnieRole !== 'authentication')
@@ -687,7 +693,7 @@ const COMMAND_RUNNERS: Record<string, Command> = {
   async verify(s) {
     const input = s.input()
     const doc = await s.openPdf(input)
-    const { signatures } = await s.request<{ signatures: { field: string; signer: { cn?: string }; signedAt: string | null; summary: 'valid' | 'warning' | 'invalid' | 'unknown'; messages: string[] }[] }>(
+    const { signatures } = await s.request<{ signatures: { field: string; signer: { cn?: string; organization?: string; representative?: string }; signedAt: string | null; summary: 'valid' | 'warning' | 'invalid' | 'unknown'; messages: string[] }[] }>(
       'sign.validate',
       { doc: doc.doc, online: s.flag('en-linea') }
     )
@@ -695,7 +701,7 @@ const COMMAND_RUNNERS: Record<string, Command> = {
     else if (signatures.length === 0) out(L.cli.noSignatures)
     else
       for (const sig of signatures) {
-        out(`${sig.field}: ${L.cli.status[sig.summary]} · ${sig.signer.cn ?? '?'}${sig.signedAt ? ` · ${sig.signedAt}` : ''}`)
+        out(`${sig.field}: ${L.cli.status[sig.summary]} · ${sig.signer.representative && sig.signer.organization ? `${sig.signer.organization} (${fmt(L.sign.cert.representative, { name: sig.signer.representative })})` : sig.signer.cn || '?'}${sig.signedAt ? ` · ${sig.signedAt}` : ''}`)
         for (const message of sig.messages) out(`  - ${message}`)
       }
     return signatures.length > 0 && signatures.every((sig) => sig.summary === 'valid') ? 0 : 3

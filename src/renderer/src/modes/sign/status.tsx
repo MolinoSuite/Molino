@@ -1,5 +1,5 @@
 import { CircleAlert, CircleCheck, CircleX, TriangleAlert } from 'lucide-react'
-import { L } from '@/i18n'
+import { fmt, L } from '@/i18n'
 
 /**
  * El estado de una firma tal como lo da el motor (sign.validate y
@@ -9,7 +9,15 @@ import { L } from '@/i18n'
 export interface SignatureStatus {
   field: string
   type?: 'signature' | 'timestamp'
-  signer: { cn?: string; serialNumber?: string; organization?: string }
+  signer: {
+    cn?: string
+    serialNumber?: string
+    organization?: string
+    /** Certificado de representante: el NIF de la entidad que firma y la persona que firma por ella. */
+    organizationId?: string
+    representative?: string
+    representativeId?: string
+  }
   issuer: { cn?: string }
   signedAt: string | null
   timestamp: { time: string; valid: boolean; trusted?: boolean } | null
@@ -50,6 +58,18 @@ export function statusText(item: SignatureStatus): string {
 
 /** Quién firma: su nombre y su documento (sin el prefijo de tipo y país: IDCES-, PNOES-…). */
 export function signerText(item: SignatureStatus): string {
-  const name = item.signer.cn ?? (item.type === 'timestamp' ? L.sign.check.timestampAuthority : L.sign.check.unknownSigner)
-  return item.signer.serialNumber ? `${name} · ${item.signer.serialNumber.replace(/^(IDC|PNO|PAS|TIN|VAT|NTR)[A-Z]{2}-/, '')}` : name
+  const { signer } = item
+  // Con un certificado de representante firma la entidad: su nombre primero y, luego, quién firma por ella.
+  if (signer.representative && signer.organization) {
+    const person = signer.representativeId ? `${signer.representative} (${bareId(signer.representativeId)})` : signer.representative
+    const entity = signer.organizationId ? `${signer.organization} · ${signer.organizationId}` : signer.organization
+    return `${entity} · ${fmt(L.sign.check.representative, { name: person })}`
+  }
+  const name = signer.cn || (item.type === 'timestamp' ? L.sign.check.timestampAuthority : L.sign.check.unknownSigner)
+  return signer.serialNumber ? `${name} · ${bareId(signer.serialNumber)}` : name
+}
+
+/** Un identificador sin el prefijo de tipo y país (ETSI EN 319 412-1). */
+function bareId(value: string): string {
+  return value.replace(/^(IDC|PNO|PAS|TIN|VAT|NTR)[A-Z]{2}-/, '')
 }

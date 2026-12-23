@@ -519,6 +519,7 @@ CATALOG: dict[str, str] = {
     "Firmado digitalmente por": "Digitally signed by",
     "Fecha: {date}": "Date: {date}",
     "Motivo: {reason}": "Reason: {reason}",
+    "Representante: {name}": "Representative: {name}",
     "Lugar: {location}": "Location: {location}",
     "No se pudo preparar la apariencia de la firma.": "Couldn’t prepare the signature appearance.",
     "El documento está bloqueado por su firma: no admite más firmas ni campos.": (

@@ -80,6 +80,7 @@ export const sign: typeof source = {
     searchAgain: 'Search again',
     dnieSignature: 'DNIe, signing',
     dnieAuthentication: 'DNIe, authentication',
+    representative: 'Representative: {name}',
     inFirefox: 'in Firefox',
     inChrome: 'in Chrome and Chromium',
     pin: 'PIN',
@@ -106,7 +107,8 @@ export const sign: typeof source = {
       signedBy: 'Digitally signed by',
       date: 'Date: {date}',
       reason: 'Reason: {text}',
-      location: 'Location: {text}'
+      location: 'Location: {text}',
+      representative: 'Representative: {name}'
     },
     includeHandwritten: 'Include my handwritten signature',
     includeHandwrittenNone: 'Include my handwritten signature (create one first in the Signature menu)',
@@ -145,6 +147,7 @@ export const sign: typeof source = {
     none: 'This document has no digital signatures.',
     timestampAuthority: 'Timestamp authority',
     unknownSigner: 'Unknown signer',
+    representative: 'representative: {name}',
     issuedBy: 'issued by {issuer}',
     status: {
       valid: 'Valid signature',

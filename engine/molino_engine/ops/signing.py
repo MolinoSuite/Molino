@@ -450,6 +450,9 @@ def sign_sign(ctx: Ctx, p: SignParams) -> dict[str, Any]:
                 texts = {
                     "name": info.display_name if options.name else "",
                     "identifier": info.display_id if options.id else "",
+                    # Certificado de representante: la entidad arriba y, aqui, quien firma por ella.
+                    "representative": info.representative_name if options.name else "",
+                    "representative_id": info.representative_id if options.name and options.id else "",
                     "date": (short_date(when) + when.strftime(" %H:%M:%S ") + _offset(when)) if options.date else "",
                     "reason": reason if options.reason else "",
                     "location": location if options.location else "",

@@ -83,6 +83,8 @@ export const sign = {
     /** Los dos certificados del DNIe llevan el mismo nombre: cuál es cada uno. */
     dnieSignature: 'DNIe, firma',
     dnieAuthentication: 'DNIe, autenticación',
+    /** Certificado de representante: firma la entidad, por medio de esta persona. */
+    representative: 'Representante: {name}',
     /** Linux: dónde está el certificado y lo que pide para firmar (en Windows lo pide Windows). */
     inFirefox: 'en Firefox',
     inChrome: 'en Chrome y Chromium',
@@ -115,7 +117,8 @@ export const sign = {
       signedBy: 'Firmado digitalmente por',
       date: 'Fecha: {date}',
       reason: 'Motivo: {text}',
-      location: 'Lugar: {text}'
+      location: 'Lugar: {text}',
+      representative: 'Representante: {name}'
     },
     includeHandwritten: 'Incluir mi firma manuscrita',
     includeHandwrittenNone: 'Incluir mi firma manuscrita (crea una primero en el menú Firma)',
@@ -158,6 +161,8 @@ export const sign = {
     none: 'Este documento no contiene firmas digitales.',
     timestampAuthority: 'Autoridad de sellado',
     unknownSigner: 'Firmante desconocido',
+    /** Firma con certificado de representante: la entidad y, aquí, quien firma por ella. */
+    representative: 'representante: {name}',
     issuedBy: 'emitido por {issuer}',
     status: {
       valid: 'Firma válida',

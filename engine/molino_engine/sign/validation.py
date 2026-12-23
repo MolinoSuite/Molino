@@ -146,13 +146,21 @@ def _when(moment: datetime | None) -> str:
         return _("fecha desconocida")
 
 
+# Quien firma, sin datos (certificado ilegible o firma que no se ha podido validar).
+_NO_SIGNER = dict.fromkeys(("cn", "serialNumber", "organization", "organizationId", "representative", "representativeId"), "")
+
+
 def _people(certificate: Any) -> tuple[dict[str, str], dict[str, str]]:
-    empty = ({"cn": "", "serialNumber": "", "organization": ""}, {"cn": ""})
+    empty = (dict(_NO_SIGNER), {"cn": ""})
     try:
         info = certs.describe(certificate.dump())
     except Exception:  # noqa: BLE001 - certificado que no se deja leer: sin nombre, pero se sigue
         return empty
     subject = {key: info.subject[key] for key in ("cn", "serialNumber", "organization")}
+    # Certificado de representante: firma la entidad (con su NIF) por medio de esta persona.
+    subject["organizationId"] = info.organization_id
+    subject["representative"] = certs.clean_text(info.representative_name, 120)
+    subject["representativeId"] = info.subject["serialNumber"] if info.representative else ""
     return subject, {"cn": info.issuer["cn"] or info.issuer["organization"]}
 
 
@@ -172,7 +180,7 @@ def unknown_entry(name: str, kind: str = "signature") -> dict[str, Any]:
         "type": kind,
         "page": None,
         "rect": None,
-        "signer": {"cn": "", "serialNumber": "", "organization": ""},
+        "signer": dict(_NO_SIGNER),
         "issuer": {"cn": ""},
         "signedAt": None,
         "timestamp": None,
