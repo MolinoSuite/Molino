@@ -27,7 +27,7 @@ EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_FAILED = 4  # danado o no se puede leer
 # Los demas motivos (documents.REASONS): el motor cuenta cada uno con su mensaje.
-EXIT_FOR_REASON = {"pages": 5, "password": 6, "empty": 7, "big": 8, "tables": 10}
+EXIT_FOR_REASON = {"pages": 5, "password": 6, "empty": 7, "big": 8, "tables": 10, "signed": 11, "locked": 13}
 EXIT_TIMEOUT = 9  # lo devuelve quien lo lanza, al matarlo por tardar demasiado
 
 KINDS = ("xps", "epub", "fb2", "mobi", "cbz", "svg", "txt")
@@ -36,6 +36,9 @@ KINDS = ("xps", "epub", "fb2", "mobi", "cbz", "svg", "txt")
 # aparte: markdown-it no se puede parar a mitad y hay textos que lo tienen
 # minutos trabajando.
 MARKDOWN_JOBS = {"md": ".docx", "docx": ".md"}
+# Y un PDF comprimido con Brotli, reescrito sin Brotli (brotli_pdf.py): el MuPDF de
+# Molino PDF no debe descomprimirlo nunca (brotli_guard.py), y aqui ni se carga.
+BROTLI_KIND = "brotli"
 MAX_PDF_BYTES = 1024**3
 MAX_MARKDOWN_BYTES = 256 * 1024**2
 
@@ -49,7 +52,7 @@ def main(argv: list[str]) -> int:
     if not (os.path.isabs(source) and os.path.isabs(dest)):
         return EXIT_USAGE
     kind = Path(source).suffix.lower().lstrip(".")
-    wanted = MARKDOWN_JOBS.get(kind, ".pdf" if kind in KINDS else None)
+    wanted = MARKDOWN_JOBS.get(kind, ".pdf" if kind in KINDS or kind == BROTLI_KIND else None)
     if wanted is None or not dest.lower().endswith(wanted) or not os.path.isfile(source) or os.path.exists(dest):
         return EXIT_USAGE
 
@@ -62,6 +65,8 @@ def main(argv: list[str]) -> int:
 
     if kind in MARKDOWN_JOBS:
         return _markdown(Path(source), Path(dest), kind)
+    if kind == BROTLI_KIND:
+        return _brotli(Path(source), dest)
 
     import pymupdf
 
@@ -107,6 +112,23 @@ def _markdown(source: Path, dest: Path, kind: str) -> int:
     if len(data) > MAX_MARKDOWN_BYTES:
         return EXIT_FOR_REASON["big"]
     return _write(str(dest), data)
+
+
+def _brotli(source: Path, dest: str) -> int:
+    """Un PDF con Brotli, reescrito sin Brotli (brotli_pdf.py). Sin MuPDF: no se importa."""
+    from . import brotli_pdf
+
+    try:
+        data = brotli_pdf.rewrite(source)
+    except brotli_pdf.RewriteError as exc:
+        return EXIT_FOR_REASON.get(exc.reason, EXIT_FAILED)
+    except Exception:  # noqa: BLE001 - cualquier otro fallo (tambien la falta de memoria)
+        return EXIT_FAILED
+    if not data.startswith(b"%PDF-"):
+        return EXIT_FAILED
+    if len(data) > MAX_PDF_BYTES:
+        return EXIT_FOR_REASON["big"]
+    return _write(dest, data)
 
 
 def _write(dest: str, data: bytes) -> int:

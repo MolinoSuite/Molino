@@ -340,6 +340,8 @@ CATALOG: dict[str, str] = {
     "Sin el aislamiento de seguridad de Molino no se abren documentos de Office 97-2003 (.doc, .xls, .ppt) ni documentos con contraseña: el conversor los lee con sus propios lectores y, sin el aislamiento, nada lo limitaría.": "Without Molino’s security isolation, Office 97-2003 documents (.doc, .xls, .ppt) and password-protected documents aren’t opened: the converter reads them with its own readers and, without the isolation, nothing would contain it.",
     "El archivo tiene demasiadas páginas para abrirlo (más de {limit}).": "The file has too many pages to open (more than {limit}).",
     "Convirtiendo el documento a PDF…": "Converting the document to PDF…",
+    "Preparando el PDF para abrirlo…": "Preparing the PDF to open it…",
+    "Este PDF es demasiado grande para abrirlo con seguridad.": "This PDF is too large to open safely.",
     "Para abrir archivos DjVu hace falta Molino Suite.": "Opening DjVu files requires Molino Suite.",
     "Abre primero el archivo DjVu en Molino PDF y añádelo después.": "Open the DjVu file in Molino PDF first, then add it.",
     # --------------------------------------------------------------- OCR
@@ -805,6 +807,14 @@ CATALOG: dict[str, str] = {
     "Este documento está protegido con contraseña.": "This document is password-protected.",
     "No se pudo convertir el documento.": "Couldn’t convert the document.",
     "El documento tiene demasiadas tablas.": "The document has too many tables.",
+    "Este PDF está firmado y comprimido con Brotli: para abrirlo, Molino PDF tendría que "
+    "reescribirlo y sus firmas dejarían de valer. Por eso no se abre.": (
+        "This PDF is signed and compressed with Brotli: to open it, Molino PDF would have to rewrite it "
+        "and its signatures would stop being valid. So it isn’t opened."
+    ),
+    "Este PDF tiene contraseña y está comprimido con Brotli, y Molino PDF todavía no abre esa combinación.": (
+        "This PDF has a password and is compressed with Brotli, and Molino PDF can’t open that combination yet."
+    ),
     "El documento tarda demasiado en convertirse y se ha detenido.": "The document was taking too long to convert and was stopped.",
     "imagen": "image",
     "La conversión tarda demasiado y se ha detenido.": "The conversion is taking too long and was stopped.",

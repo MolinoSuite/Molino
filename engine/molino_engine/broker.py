@@ -143,12 +143,13 @@ _SCAN_REQUEST = re.compile(r"^(j[0-9a-f]{16})/detect-([0-9a-f]{12})\.json\Z")
 _SCAN_RESULT = re.compile(r"^(j[0-9a-f]{16})/detect-([0-9a-f]{12})\.out\.json\Z")
 # Y para la conversion a PDF de XPS, libros, comics, SVG y texto, y la de
 # Markdown en los dos sentidos (convertworker.py): cada origen, con su destino.
-_CONVERT_SOURCE = re.compile(r"^(c[0-9a-f]{16})/convert-([0-9a-f]{12})\.(xps|epub|fb2|mobi|cbz|svg|txt|md|docx)\Z")
+_CONVERT_SOURCE = re.compile(r"^(c[0-9a-f]{16})/convert-([0-9a-f]{12})\.(xps|epub|fb2|mobi|cbz|svg|txt|brotli|md|docx)\Z")
 _CONVERT_DEST = re.compile(r"^(c[0-9a-f]{16})/convert-([0-9a-f]{12})\.(pdf|docx|md)\Z")
 _CONVERT_PAIRS = {"md": "docx", "docx": "md"}  # los demas, a pdf
 # Las operaciones que abren uno de esos documentos, y lo que cada una puede convertir
 # (abrir un Markdown en Documentos, o guardar en Markdown, solo eso).
-_TO_PDF = frozenset({"xps", "epub", "fb2", "mobi", "cbz", "svg", "txt"})
+# "brotli": un PDF comprimido con Brotli, reescrito sin Brotli (brotli_pdf.py).
+_TO_PDF = frozenset({"xps", "epub", "fb2", "mobi", "cbz", "svg", "txt", "brotli"})
 _CONVERT_OPS = {
     "doc.open": _TO_PDF,
     "doc.merge": _TO_PDF,

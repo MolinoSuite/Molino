@@ -328,8 +328,33 @@ def check_more_exports(engine: Engine, files: Path) -> str:
     return "xlsx, pptx, html, md, tif, svg"
 
 
+def _brotli_pdf() -> bytes:
+    """A one-page PDF 2.0 whose page content is compressed with Brotli."""
+    import brotli
+
+    content = brotli.compress(b"BT /F1 20 Tf 20 150 Td (Molino) Tj ET")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length %d /Filter /BrotliDecode >>\nstream\n" % len(content) + content + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = bytearray(b"%PDF-2.0\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    start = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, start)
+    return bytes(out)
+
+
 def check_convert_on_open(engine: Engine, files: Path) -> str:
-    """Documents that the engine turns into PDF when opening them: text, SVG, FictionBook and a comic."""
+    """Documents that the engine turns into PDF when opening them: text, SVG, FictionBook, a comic
+    and a Brotli PDF (rewritten without Brotli before MuPDF reads it, brotli_pdf.py)."""
     import pymupdf
 
     page = pymupdf.open()
@@ -347,6 +372,7 @@ def check_convert_on_open(engine: Engine, files: Path) -> str:
     with zipfile.ZipFile(files / "comic.cbz", "w") as comic:
         comic.writestr("001.png", png)
         comic.writestr("002.png", png)
+    sources["brotli.pdf"] = _brotli_pdf()
     for name, data in sources.items():
         (files / name).write_bytes(data)
     pages = {}

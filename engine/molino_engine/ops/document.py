@@ -10,7 +10,7 @@ from typing import Any
 
 import pymupdf
 
-from .. import documents
+from .. import brotli_guard, documents
 from ..errors import EngineError
 from ..geometry import Geom
 from ..i18n import _
@@ -177,6 +177,11 @@ def _open(ctx: Ctx, path: str, password: str | None, *, djvu: bool) -> dict[str,
             documents.check_document(local, document)
             session = DocSession.from_bytes(engine.work_root, _djvu_to_pdf(ctx, local), name, engine.host)
         elif kind == "pdf":
+            if brotli_guard.needs_rewrite(local):
+                # Comprimido con Brotli: MuPDF no lo lee tal cual (brotli_guard.py).
+                # La copia privada pasa a ser la reescrita; el archivo del usuario
+                # no se toca, y al guardar se escribe ya sin Brotli.
+                local.write_bytes(documents.without_brotli(ctx, local))
             session = DocSession.from_fetched(engine.work_root, local, fetched, password, engine.host)
         elif kind == "image":
             session = DocSession.from_bytes(engine.work_root, images_to_pdf([local]), name, engine.host)

@@ -1008,8 +1008,14 @@ def clean_pdf(path: Path) -> int:
     """
     import pymupdf
 
+    from . import brotli_guard
+
+    # x2t no escribe Brotli, pero el PDF sale de un documento de fuera: antes de
+    # que MuPDF lo lea (y aqui se descomprimen sus contenidos), el freno de siempre.
+    brotli_guard.check_file(path)
     doc = pymupdf.open(path)
     try:
+        brotli_guard.check_document(doc)
         streams = {x for page in doc for x in page.get_contents()}
         for x in range(1, doc.xref_length()):
             if doc.xref_is_stream(x) and (

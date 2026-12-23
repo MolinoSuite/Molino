@@ -117,6 +117,14 @@ class ConversionError(EngineError):
             message = _("El archivo tarda demasiado en convertirse a PDF y se ha detenido.")
         elif reason == "tables":
             message = _("El documento tiene demasiadas tablas.")
+        # Los de un PDF con Brotli (brotli_pdf.py), que se reescribe antes de abrirlo.
+        elif reason == "signed":
+            message = _(
+                "Este PDF está firmado y comprimido con Brotli: para abrirlo, Molino PDF tendría que "
+                "reescribirlo y sus firmas dejarían de valer. Por eso no se abre."
+            )
+        elif reason == "locked":
+            message = _("Este PDF tiene contraseña y está comprimido con Brotli, y Molino PDF todavía no abre esa combinación.")
         else:
             reason, message = "damaged", _("El archivo está dañado o no se puede leer.")
         super().__init__("invalid_file", message)
@@ -387,6 +395,26 @@ def convert(host: Any, work_root: Path, path: Path, kind: str, check_cancel: Cal
     data = _run_worker(host, work_root, path, kind, ".pdf", convertworker.MAX_PDF_BYTES, check_cancel)
     # Lo que devuelve el proceso auxiliar es un dato de fuera mas: el motor lo
     # abre luego como cualquier PDF (con sus comprobaciones).
+    if not data.startswith(b"%PDF-"):
+        raise ConversionError("damaged")
+    return data
+
+
+def without_brotli(ctx: Any, path: Path) -> bytes:
+    """El PDF ``path``, que menciona el filtro Brotli (``brotli_guard.needs_rewrite``),
+    reescrito sin Brotli en el proceso aparte (convertworker.py y brotli_pdf.py).
+
+    Solo devuelve los bytes del PDF que sale: quien lo pide lo vuelve a revisar
+    con brotli_guard antes de que MuPDF lo lea."""
+    ctx.progress(0, 0, _("Preparando el PDF para abrirlo…"))
+    return convert_brotli(ctx.engine.host, ctx.engine.work_root, path, ctx.check_cancel)
+
+
+def convert_brotli(host: Any, work_root: Path, path: Path, check_cancel: Callable[[], None]) -> bytes:
+    """Un PDF comprimido con Brotli, reescrito sin Brotli (ver ``without_brotli``)."""
+    from . import convertworker
+
+    data = _run_worker(host, work_root, path, convertworker.BROTLI_KIND, ".pdf", convertworker.MAX_PDF_BYTES, check_cancel)
     if not data.startswith(b"%PDF-"):
         raise ConversionError("damaged")
     return data

@@ -860,14 +860,25 @@ def _open_source(
             raise EngineError("invalid_file", _("El archivo está dañado o no se puede leer."), **detail) from exc
     if kind != "pdf":
         raise EngineError("invalid_file", _("Este tipo de archivo no es compatible. Usa un PDF o una imagen."), **detail)
+    rewritten: bytes | None = None
     try:
-        brotli_guard.check_file(path)  # antes de que MuPDF lea nada
+        if brotli_guard.needs_rewrite(path):
+            # Comprimido con Brotli: se lee ya reescrito sin Brotli (brotli_guard.py).
+            rewritten = documents.without_brotli(ctx, path)
+            brotli_guard.check_bytes(rewritten)
+        else:
+            brotli_guard.check_file(path)  # antes de que MuPDF lea nada
     except EngineError as exc:
+        if exc.code == "cancelled":
+            raise
         raise EngineError(exc.code, exc.message, **detail) from None
     try:
         # filetype fijo: el archivo solo se entrega al analizador de PDF, no a
         # los de otros formatos que MuPDF elegiria por la extension (A05:2025).
-        doc = pymupdf.open(str(path), filetype="pdf")
+        if rewritten is None:
+            doc = pymupdf.open(str(path), filetype="pdf")
+        else:
+            doc = pymupdf.open(stream=rewritten, filetype="pdf")
     except Exception as exc:  # noqa: BLE001 - MuPDF lanza tipos propios
         raise EngineError("invalid_file", _("El archivo no es un PDF válido o está dañado."), **detail) from exc
     try:
